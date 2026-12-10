@@ -264,6 +264,36 @@ def create_web_app(
             raise HTTPException(status_code=500, detail="路线保存失败，请检查存档目录权限") from exc
         return JSONResponse({"ok": True, "area_id": aid, "route_id": route["id"], **db.route_catalog()})
 
+    @app.put("/api/routes/edit")
+    async def api_edit_route(area_id: int, route_id: str, revision: int, doc: dict[str, Any]) -> JSONResponse:
+        try:
+            route = db.edit_route(area_id, route_id, revision, doc)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="路线不存在") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail="路线保存失败，请检查存档目录权限") from exc
+        return JSONResponse({"ok": True, "area_id": area_id, "route_id": route["id"], **db.route_catalog()})
+
+    @app.delete("/api/routes/delete")
+    async def api_delete_route(area_id: int, route_id: str, revision: int) -> JSONResponse:
+        try:
+            db.delete_route(area_id, route_id, revision)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="路线不存在") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail="路线删除失败，请检查存档目录权限") from exc
+        return JSONResponse({"ok": True, "filters": db.get_filter_state(), **db.route_catalog()})
+
     @app.get("/api/routes/export")
     async def api_export_route(area_id: int, route_id: str) -> JSONResponse:
         try:

@@ -661,7 +661,7 @@ class MapDatabase:
             "id": route_id, "name": name, "author": str(doc.get("author") or "")[:240],
             "source": str(doc.get("source") or "")[:2048],
             "description": str(doc.get("description") or "")[:4096],
-            "user_created": user, "strokes": strokes,
+            "user_created": user, "revision": self.route_library_version, "strokes": strokes,
         }
 
     def _load_routes(self) -> None:
@@ -713,17 +713,71 @@ class MapDatabase:
                 tail = f"（{suffix}）"
                 route["name"] = original_name[:120 - len(tail)] + tail
                 suffix += 1
-            self.user_routes_dir.mkdir(parents=True, exist_ok=True)
-            dest = self.user_routes_dir / (rid + ".json")
-            tmp = dest.with_suffix(".tmp")
-            try:
-                tmp.write_text(json.dumps(self._route_document(aid, route), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-                os.replace(tmp, dest)
-            finally:
-                tmp.unlink(missing_ok=True)
-            self.routes_by_area[aid] = [*self.routes_by_area.get(aid, []), route]
+            self._write_user_route(aid, route)
             self.route_library_version += 1
+            route["revision"] = self.route_library_version
+            self.routes_by_area[aid] = [*self.routes_by_area.get(aid, []), route]
             return aid, route
+
+    def _write_user_route(self, aid: int, route: dict[str, Any]) -> None:
+        self.user_routes_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.user_routes_dir / (route["id"] + ".json")
+        tmp = dest.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(self._route_document(aid, route), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _editable_route(self, area_id: int, route_id: str, revision: int) -> dict[str, Any]:
+        route = next((r for r in self.routes_by_area.get(area_id, []) if r["id"] == route_id), None)
+        if route is None:
+            raise KeyError("路线不存在")
+        if not route["user_created"]:
+            raise PermissionError("内置路线可导出后重新导入编辑")
+        if route["revision"] != revision:
+            raise RuntimeError("路线已在其他页面修改，请重新选择")
+        return route
+
+    def edit_route(self, area_id: int, route_id: str, revision: int, doc: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            old = self._editable_route(area_id, route_id, revision)
+            aid, route = self._route_from_document(
+                {**doc, "author": old["author"], "source": old["source"], "description": old["description"]},
+                route_id, user=True,
+            )
+            if aid != area_id:
+                raise ValueError("路线所属区域不可变更")
+            if any(r["id"] != route_id and r["name"] == route["name"] for r in self.routes_by_area[aid]):
+                raise ValueError("路线名称已存在")
+            self._write_user_route(aid, route)
+            self.route_library_version += 1
+            route["revision"] = self.route_library_version
+            self.routes_by_area[aid] = [route if r["id"] == route_id else r for r in self.routes_by_area[aid]]
+            return route
+
+    def delete_route(self, area_id: int, route_id: str, revision: int) -> None:
+        with self._lock:
+            self._editable_route(area_id, route_id, revision)
+            dest = self.user_routes_dir / (route_id + ".json")
+            tombstone = dest.with_suffix(".deleting")
+            old_routes = self.routes_by_area[area_id]
+            old_selection = self.visible_route_ids
+            os.replace(dest, tombstone)
+            try:
+                self.routes_by_area[area_id] = [r for r in old_routes if r["id"] != route_id]
+                self.visible_route_ids = [rid for rid in old_selection if rid != route_id]
+                self._save_progress_unlocked(strict=True)
+            except Exception:
+                self.routes_by_area[area_id] = old_routes
+                self.visible_route_ids = old_selection
+                os.replace(tombstone, dest)
+                raise
+            self.route_library_version += 1
+            try:
+                tombstone.unlink(missing_ok=True)
+            except OSError:
+                log.warning("已删除路线的临时文件清理失败 %s", tombstone.name)
 
     def _load_or_init_progress(self) -> None:
         backup = self.state_file.with_suffix(".bak")

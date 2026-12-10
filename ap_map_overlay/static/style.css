@@ -907,3 +907,9 @@ body {
 .route-editor-hint { color: var(--ink-muted); font-size: 11.5px; line-height: 1.4; }
 #mapCanvas.route-drawing { cursor: crosshair; }
 #mapCanvas.route-drawing:active { cursor: crosshair; }
+
+.route-library-actions.route-library-management { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.route-editor-segment { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 5px; }
+.route-editor-segment select { min-width: 0; }
+#btnRouteDelete:not(:disabled), #btnRouteRemoveStroke:not(:disabled) { color: var(--accent-coral); }
+#btnRouteNodes[aria-pressed="true"] { color: var(--accent-mint); border-color: var(--accent-mint); }

@@ -86,12 +86,24 @@
           <button type="button" class="gps-mini-btn" id="btnRouteExport">导出</button>
           <input type="file" id="routeImportFile" accept=".json" hidden />
         </div>
+        <div class="route-library-actions route-library-management">
+          <button type="button" class="gps-mini-btn" id="btnRouteEdit" disabled>编辑路线</button>
+          <button type="button" class="gps-mini-btn" id="btnRouteDelete" disabled>删除路线</button>
+        </div>
         <div id="routeEditor" hidden>
           <div class="route-editor-name">
             <input id="routeName" class="search-input" maxlength="120" placeholder="路线名称" aria-label="路线名称" />
             <input type="color" id="routeColor" value="#38d9f5" aria-label="路线颜色" title="路线颜色" />
           </div>
-          <div class="route-editor-hint">左键拖动绘制，Shift 直线。接续终点可合并分段，右键拖动平移，滚轮缩放。</div>
+          <div class="route-editor-segment">
+            <select id="routeStrokeSelect" class="gps-preset-select" aria-label="选择路径分段"><option value="">选择分段</option></select>
+            <button type="button" class="gps-mini-btn" id="btnRouteApplyColor" disabled>应用颜色</button>
+          </div>
+          <div class="route-library-actions route-library-management">
+            <button type="button" class="gps-mini-btn" id="btnRouteNodes" aria-pressed="false" disabled>调整节点</button>
+            <button type="button" class="gps-mini-btn" id="btnRouteRemoveStroke" disabled>删除分段</button>
+          </div>
+          <div class="route-editor-hint" id="routeEditorHint">左键拖动绘制，Shift 直线。接续终点可合并分段，右键拖动平移，滚轮缩放。</div>
           <div class="route-library-actions">
             <button type="button" class="gps-mini-btn" id="btnRouteUndo">撤销</button>
             <button type="button" class="gps-mini-btn" id="btnRouteCancel">取消</button>

@@ -919,7 +919,7 @@ class MoonlightTransparentOverlay(QWidget):
         # 1. Zero-allocation NumPy vectorized route culling & drawing (fast in BOTH zoom and 165Hz ATW pan!)
         visible_routes = self.db.get_visible_routes(aid)
         if visible_routes:
-            route_ids = tuple(rt["id"] for rt in visible_routes)
+            route_ids = tuple(f"{rt['id']}:{rt.get('revision', 0)}" for rt in visible_routes)
             cached = self._route_np_cache.get(aid)
             if cached is None or cached[0] != route_ids:
                 np_strokes = []

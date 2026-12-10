@@ -359,7 +359,7 @@
     if (area.routes && showPresetRoutes) {
       const arrowStep = 76;
       for (const rt of area.routes) {
-        if (!state.filters.visible_route_ids.includes(rt.id)) continue;
+        if (!state.filters.visible_route_ids.includes(rt.id) || state.routeDraft?.routeId === rt.id) continue;
         for (const st of rt.strokes || []) {
           const pts = st.points_native || [];
           if (pts.length < 2) continue;
@@ -806,9 +806,11 @@
   }
 
   canvas.addEventListener("mousedown", (e) => {
+    if (state.routeDraft?.current || state.routeDraft?.nodeDrag) return;
     if (state.routeDraft && e.button === 0) {
       e.preventDefault();
-      beginRouteStroke(e);
+      if (state.routeDraft.mode === "nodes") beginRouteNodeDrag(e);
+      else beginRouteStroke(e);
       return;
     }
     if (e.button !== 0 && !(state.routeDraft && (e.button === 1 || e.button === 2))) return;
@@ -822,6 +824,10 @@
   });
 
   window.addEventListener("mousemove", (e) => {
+    if (state.routeDraft?.nodeDrag) {
+      moveRouteNode(e);
+      return;
+    }
     if (state.routeDraft?.current) {
       extendRouteStroke(e);
       return;
@@ -855,6 +861,10 @@
   });
 
   window.addEventListener("mouseup", async (e) => {
+    if (state.routeDraft?.nodeDrag && e.button === 0) {
+      finishRouteNodeDrag(e);
+      return;
+    }
     if (state.routeDraft?.current && e.button === 0) {
       finishRouteStroke(e);
       return;
@@ -895,7 +905,7 @@
     "wheel",
     (e) => {
       e.preventDefault();
-      if (state.routeDraft?.current) return;
+      if (state.routeDraft?.current || state.routeDraft?.nodeDrag) return;
       const [nx, ny] = screenToNative(e.clientX, e.clientY);
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
       const nextZoom = Math.min(4.5, Math.max(0.08, state.camZoom * factor));
@@ -1149,7 +1159,7 @@
     const tags = document.getElementById("persistentRouteTags");
     const routes = state.areaMap[state.currentAreaId]?.routes || [];
     const selected = new Set(state.filters.visible_route_ids || []);
-    const key = JSON.stringify([state.currentAreaId, routes.map(rt => [rt.id, selected.has(rt.id)])]);
+    const key = JSON.stringify([state.currentAreaId, routes.map(rt => [rt.id, rt.name, rt.revision, selected.has(rt.id)])]);
     if (container.dataset.key === key) return;
     container.dataset.key = key;
     container.replaceChildren();
@@ -1210,6 +1220,7 @@
 
   function applyRouteCatalog(data) {
     if (!data.routes_by_area || data.route_version <= state.routeVersion) return;
+    if (data.filters) state.filters = data.filters;
     state.routeVersion = data.route_version;
     for (const a of state.areas) a.routes = data.routes_by_area[a.area_id] || [];
     populateGpsPresetRoutes();
@@ -1225,7 +1236,25 @@
     sel.replaceChildren(new Option("选择路线", ""));
     for (const rt of routes) sel.add(new Option(rt.name, rt.id));
     if (routes.some(rt => rt.id === previous)) sel.value = previous;
-    document.getElementById("btnRouteExport").disabled = !sel.value || Boolean(state.routeDraft);
+    syncRouteLibraryActions();
+  }
+
+  let routeMutationBusy = false;
+
+  function selectedLibraryRoute() {
+    const id = document.getElementById("routeLibrarySelect").value;
+    return state.areaMap[state.currentAreaId]?.routes?.find(r => r.id === id) || null;
+  }
+
+  function syncRouteLibraryActions() {
+    const rt = selectedLibraryRoute();
+    const busy = Boolean(state.routeDraft || routeMutationBusy);
+    document.getElementById("btnRouteExport").disabled = busy || !rt;
+    for (const id of ["btnRouteEdit", "btnRouteDelete"]) {
+      const button = document.getElementById(id);
+      button.disabled = busy || !rt?.user_created;
+      button.title = rt && !rt.user_created ? "内置路线可导出后重新导入编辑" : "";
+    }
   }
 
   function updateRouteEditor() {
@@ -1236,24 +1265,50 @@
     document.getElementById("routeLibrarySelect").disabled = Boolean(d);
     document.getElementById("gpsPresetSelect").disabled = Boolean(d);
     document.getElementById("btnModeOverlay").disabled = Boolean(d);
-    document.getElementById("btnRouteUndo").disabled = !d || !d.history.length || d.saving;
-    document.getElementById("btnRouteSave").disabled = !d || !d.strokes.length || d.saving;
+    const busy = Boolean(d?.saving || d?.current || d?.nodeDrag);
+    document.getElementById("btnRouteUndo").disabled = !d || !d.history.length || busy;
+    document.getElementById("btnRouteSave").disabled = !d || !d.strokes.length || busy;
     document.getElementById("btnRouteCancel").disabled = Boolean(d?.saving);
-    document.getElementById("btnRouteExport").disabled = Boolean(d) || !document.getElementById("routeLibrarySelect").value;
+    const sel = document.getElementById("routeStrokeSelect");
+    sel.replaceChildren(new Option("选择分段", ""));
+    if (d) {
+      d.strokes.forEach((st, i) => sel.add(new Option("分段 " + (st.label || (i + 1)), String(i))));
+      sel.value = d.selected >= 0 ? String(d.selected) : "";
+    }
+    sel.disabled = !d || busy;
+    const hasSegment = Boolean(d && d.strokes[d.selected]);
+    for (const id of ["btnRouteApplyColor", "btnRouteRemoveStroke", "btnRouteNodes"])
+      document.getElementById(id).disabled = !hasSegment || busy;
+    const nodes = document.getElementById("btnRouteNodes");
+    nodes.textContent = d?.mode === "nodes" ? "继续画线" : "调整节点";
+    nodes.setAttribute("aria-pressed", String(d?.mode === "nodes"));
+    document.getElementById("routeEditorHint").textContent = d?.mode === "nodes"
+      ? "拖动选中分段的节点调整路径。右键拖动平移，滚轮缩放。"
+      : "左键拖动绘制，Shift 直线。接续终点合并分段，右键拖动平移，滚轮缩放。";
+    syncRouteLibraryActions();
     canvas.classList.toggle("route-drawing", Boolean(d));
     canvas.style.cursor = d ? "crosshair" : "grab";
     requestRender();
   }
 
-  function startRouteDraft() {
-    if (state.routeDraft) return;
+  function startRouteDraft(route = null) {
+    if (state.routeDraft || routeMutationBusy || (route && !route.user_created)) return;
     setGpsDrawMode(false);
     closePresetSegments();
     closePoiCard();
     state.viewMode = "atlas";
     syncModeButtons();
-    state.routeDraft = {areaId: state.currentAreaId, strokes: [], history: [], current: null, saving: false};
-    document.getElementById("routeName").value = "";
+    state.routeDraft = {
+      areaId: state.currentAreaId, routeId: route?.id || null, revision: route?.revision,
+      originalName: route?.name || "", strokes: route ? route.strokes.map(st => ({
+        id: st.id, label: st.label, color: st.color, points_native: st.points_native.map(p => [...p])
+      })) : [], history: [], current: null, nodeDrag: null, selected: route ? 0 : -1, mode: "draw", saving: false
+    };
+    document.getElementById("routeName").value = route?.name || "";
+    if (route?.strokes.length) {
+      document.getElementById("routeColor").value = route.strokes[0].color.toLowerCase();
+      framePreset(route.strokes.flatMap(st => st.points_native));
+    }
     buildAreaTabs();
     updateRouteEditor();
     document.getElementById("routeName").focus();
@@ -1262,7 +1317,9 @@
   function cancelRouteDraft(force = false) {
     const d = state.routeDraft;
     if (!d || d.saving) return;
-    if (!force && d.strokes.length && !confirm("放弃本次未保存的路线？")) return;
+    if (!force && (d.history.length || d.current || d.nodeDrag ||
+        document.getElementById("routeName").value.trim() !== d.originalName) &&
+        !confirm("放弃本次未保存的路线修改？")) return;
     state.routeDraft = null;
     state.dragging = false;
     buildAreaTabs();
@@ -1280,11 +1337,15 @@
     if (!d || d.saving || d.current) return;
     const color = document.getElementById("routeColor").value;
     let point = routePoint(e);
-    const last = d.strokes.at(-1);
-    const endpoint = last?.points_native.at(-1);
-    const join = Boolean(endpoint && last.color === color && Math.hypot(point[0] - endpoint[0], point[1] - endpoint[1]) * state.camZoom <= 10);
-    if (join) point = [...endpoint];
-    d.current = {points: [point], color, join, straight: null};
+    const candidates = d.strokes.map((st, i) => ({st, i})).reverse();
+    if (d.selected >= 0) candidates.sort((a,b) => Number(b.i === d.selected) - Number(a.i === d.selected));
+    const matched = candidates.find(({st}) => {
+      const endpoint = st.points_native.at(-1);
+      return endpoint && st.color.toLowerCase() === color.toLowerCase() &&
+        Math.hypot(point[0] - endpoint[0], point[1] - endpoint[1]) * state.camZoom <= 10;
+    });
+    if (matched) point = [...matched.st.points_native.at(-1)];
+    d.current = {points: [point], color, join: Boolean(matched), joinIndex: matched?.i ?? -1, straight: null};
     requestRender();
   }
 
@@ -1315,12 +1376,18 @@
     const points = stroke.points.filter((p,i,a) => !i || p[0] !== a[i-1][0] || p[1] !== a[i-1][1]);
     if (points.length >= 2) {
       if (stroke.join) {
-        const last = d.strokes.at(-1);
-        d.history.push({index: d.strokes.length - 1, length: last.points_native.length});
+        const last = d.strokes[stroke.joinIndex];
+        d.history.push({kind: "append", index: stroke.joinIndex, length: last.points_native.length});
         last.points_native.push(...points.slice(1));
+        d.selected = stroke.joinIndex;
       } else {
-        d.history.push({index: d.strokes.length, length: 0});
-        d.strokes.push({color: stroke.color, points_native: points});
+        d.history.push({kind: "add", index: d.strokes.length});
+        const usedLabels = new Set(d.strokes.map(st => st.label));
+        let label = 1;
+        while (usedLabels.has(String(label))) label++;
+        d.strokes.push({id: "stroke-" + crypto.randomUUID(), label: String(label),
+          color: stroke.color, points_native: points});
+        d.selected = d.strokes.length - 1;
       }
     }
     updateRouteEditor();
@@ -1328,10 +1395,59 @@
 
   function undoRouteStroke() {
     const d = state.routeDraft;
-    if (!d || d.saving || d.current || !d.history.length) return;
+    if (!d || d.saving || d.current || d.nodeDrag || !d.history.length) return;
     const entry = d.history.pop();
-    if (entry.length) d.strokes[entry.index].points_native.length = entry.length;
-    else d.strokes.splice(entry.index, 1);
+    if (entry.kind === "append") d.strokes[entry.index].points_native.length = entry.length;
+    else if (entry.kind === "add") d.strokes.splice(entry.index, 1);
+    else if (entry.kind === "remove") d.strokes.splice(entry.index, 0, entry.stroke);
+    else if (entry.kind === "node") d.strokes[entry.index].points_native[entry.node] = entry.previous;
+    else if (entry.kind === "color") d.strokes[entry.index].color = entry.previous;
+    d.selected = Math.min(entry.index, d.strokes.length - 1);
+    if (d.selected < 0) d.mode = "draw";
+    if (d.strokes[d.selected]) document.getElementById("routeColor").value = d.strokes[d.selected].color.toLowerCase();
+    updateRouteEditor();
+  }
+
+  function beginRouteNodeDrag(e) {
+    const d = state.routeDraft;
+    const st = d?.strokes[d.selected];
+    if (!st || d.saving || d.current) return;
+    let best = -1, distance = 9;
+    st.points_native.forEach((p, i) => {
+      const [x,y] = nativeToScreen(...p);
+      const dist = Math.hypot(x - e.clientX, y - e.clientY);
+      if (dist < distance) { best = i; distance = dist; }
+    });
+    if (best < 0) return;
+    d.nodeDrag = {index: d.selected, node: best, previous: [...st.points_native[best]]};
+  }
+
+  function moveRouteNode(e) {
+    const d = state.routeDraft;
+    if (!d?.nodeDrag) return;
+    const {index, node} = d.nodeDrag;
+    d.strokes[index].points_native[node] = routePoint(e);
+    requestRender();
+  }
+
+  function finishRouteNodeDrag(e) {
+    const d = state.routeDraft;
+    if (!d?.nodeDrag) return;
+    moveRouteNode(e);
+    const entry = d.nodeDrag;
+    const point = d.strokes[entry.index].points_native[entry.node];
+    if (point[0] !== entry.previous[0] || point[1] !== entry.previous[1])
+      d.history.push({kind: "node", ...entry});
+    d.nodeDrag = null;
+    updateRouteEditor();
+  }
+
+  function cancelRouteNodeDrag() {
+    const d = state.routeDraft;
+    if (!d?.nodeDrag) return;
+    const {index, node, previous} = d.nodeDrag;
+    d.strokes[index].points_native[node] = previous;
+    d.nodeDrag = null;
     updateRouteEditor();
   }
 
@@ -1342,24 +1458,43 @@
     if (d.current) paths.push({color: d.current.color, points_native: d.current.points});
     ctx.save();
     ctx.lineCap = ctx.lineJoin = "round";
-    for (const st of paths) {
+    for (const [index, st] of paths.entries()) {
       const pts = st.points_native;
       if (pts.length < 2) continue;
       ctx.beginPath();
       ctx.moveTo(...nativeToScreen(...pts[0]));
       for (const point of pts.slice(1)) ctx.lineTo(...nativeToScreen(...point));
       ctx.strokeStyle = "#111b25";
-      ctx.lineWidth = 5.4;
+      const selected = index === d.selected && !d.current;
+      ctx.lineWidth = selected && d.mode === "nodes" ? 7 : 5.4;
       ctx.stroke();
       ctx.strokeStyle = st.color;
-      ctx.lineWidth = 2.8;
+      ctx.lineWidth = selected && d.mode === "nodes" ? 4 : 2.8;
       ctx.stroke();
+      if (selected && d.mode === "nodes") {
+        for (const point of pts) {
+          const [x,y] = nativeToScreen(...point);
+          if (x < -8 || x > window.innerWidth + 8 || y < -8 || y > window.innerHeight + 8) continue;
+          ctx.beginPath();
+          ctx.arc(x,y,3.5,0,2*Math.PI);
+          ctx.fillStyle = "#fff";
+          ctx.fill();
+          ctx.strokeStyle = st.color;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
     }
     ctx.restore();
   }
 
-  async function importRouteDocument(doc) {
-    const response = await fetch("/api/routes/import", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(doc)});
+  async function importRouteDocument(doc, draft = null) {
+    const editing = Boolean(draft?.routeId);
+    const url = editing ? "/api/routes/edit?" + new URLSearchParams({
+      area_id: draft.areaId, route_id: draft.routeId, revision: draft.revision
+    }) : "/api/routes/import";
+    const response = await fetch(url, {method: editing ? "PUT" : "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(doc)});
     const result = await response.json();
     if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "路线文件格式无效");
     applyRouteCatalog(result);
@@ -1370,18 +1505,18 @@
 
   async function saveRouteDraft() {
     const d = state.routeDraft;
-    if (!d || d.saving || !d.strokes.length || d.current) return;
+    if (!d || d.saving || !d.strokes.length || d.current || d.nodeDrag) return;
     const name = document.getElementById("routeName").value.trim();
     if (!name) { document.getElementById("routeName").focus(); return; }
     const region = state.areaMap[d.areaId].area_key;
     const offset = d.areaId === 200000 ? 3072 : 0;
     const doc = {kind: "route", version: 2, region, name, author: "", description: "",
-      strokes: d.strokes.map((st,i) => ({id: "stroke-" + (i + 1), label: String(i + 1), color: st.color,
-        points: st.points_native.map(([x,y]) => [Math.round((x + offset)*100)/100, Math.round((y + offset)*100)/100])}))};
+      strokes: d.strokes.map((st,i) => ({id: st.id || "stroke-" + (i + 1), label: st.label || String(i + 1), color: st.color,
+        points: st.points_native.map(([x,y]) => [x + offset, y + offset])}))};
     d.saving = true;
     updateRouteEditor();
     try {
-      const result = await importRouteDocument(doc);
+      const result = await importRouteDocument(doc, d);
       d.saving = false;
       cancelRouteDraft(true);
       renderRouteLibrary(result.route_id);
@@ -1394,8 +1529,66 @@
 
   function bindRouteEditor() {
     const sel = document.getElementById("routeLibrarySelect");
-    sel.onchange = () => { document.getElementById("btnRouteExport").disabled = !sel.value; };
-    document.getElementById("btnRouteNew").onclick = startRouteDraft;
+    sel.onchange = syncRouteLibraryActions;
+    document.getElementById("btnRouteNew").onclick = () => startRouteDraft();
+    document.getElementById("btnRouteEdit").onclick = () => {
+      const rt = selectedLibraryRoute();
+      if (rt?.user_created) startRouteDraft(rt);
+    };
+    document.getElementById("btnRouteDelete").onclick = async () => {
+      const rt = selectedLibraryRoute();
+      if (!rt?.user_created || routeMutationBusy || state.routeDraft) return;
+      const aid = state.currentAreaId;
+      if (!confirm("删除路线「" + rt.name + "」？已载入的 GPS 导航任务仍会保留。")) return;
+      routeMutationBusy = true;
+      syncRouteLibraryActions();
+      try {
+        const query = new URLSearchParams({area_id: aid, route_id: rt.id, revision: rt.revision});
+        const response = await fetch("/api/routes/delete?" + query, {method: "DELETE"});
+        const result = await response.json();
+        if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "删除失败");
+        applyRouteCatalog(result);
+        state.knownVersion = -1;
+        await refreshLive();
+        showToast({title: "路线已删除", detail: rt.name});
+      } catch (err) { showToast({title: "删除路线失败", detail: err.message}); }
+      finally { routeMutationBusy = false; syncRouteLibraryActions(); }
+    };
+    document.getElementById("routeStrokeSelect").onchange = e => {
+      const d = state.routeDraft;
+      if (!d || d.current || d.nodeDrag || d.saving) return;
+      d.selected = e.target.value === "" ? -1 : Number(e.target.value);
+      if (d.strokes[d.selected]) document.getElementById("routeColor").value = d.strokes[d.selected].color.toLowerCase();
+      else d.mode = "draw";
+      updateRouteEditor();
+    };
+    document.getElementById("btnRouteNodes").onclick = () => {
+      const d = state.routeDraft;
+      if (!d?.strokes[d.selected] || d.saving || d.current || d.nodeDrag) return;
+      d.mode = d.mode === "nodes" ? "draw" : "nodes";
+      updateRouteEditor();
+    };
+    document.getElementById("btnRouteApplyColor").onclick = () => {
+      const d = state.routeDraft;
+      const st = d?.strokes[d.selected];
+      if (!st || d.saving || d.current || d.nodeDrag) return;
+      const color = document.getElementById("routeColor").value;
+      if (st.color.toLowerCase() !== color.toLowerCase()) {
+        d.history.push({kind: "color", index: d.selected, previous: st.color});
+        st.color = color;
+        updateRouteEditor();
+      }
+    };
+    document.getElementById("btnRouteRemoveStroke").onclick = () => {
+      const d = state.routeDraft;
+      if (!d?.strokes[d.selected] || d.saving || d.current || d.nodeDrag) return;
+      const index = d.selected;
+      d.history.push({kind: "remove", index, stroke: d.strokes.splice(index, 1)[0]});
+      d.selected = Math.min(index, d.strokes.length - 1);
+      if (d.selected < 0) d.mode = "draw";
+      else document.getElementById("routeColor").value = d.strokes[d.selected].color.toLowerCase();
+      updateRouteEditor();
+    };
     document.getElementById("btnRouteUndo").onclick = undoRouteStroke;
     document.getElementById("btnRouteCancel").onclick = () => cancelRouteDraft();
     document.getElementById("btnRouteSave").onclick = saveRouteDraft;
@@ -1427,6 +1620,7 @@
       } catch (err) { showToast({title: "导出失败", detail: err.message}); }
     };
     window.addEventListener("blur", () => {
+      cancelRouteNodeDrag();
       if (state.routeDraft?.current) {
         state.routeDraft.current = null;
         requestRender();
@@ -2014,7 +2208,8 @@
     window.addEventListener("keydown", async (e) => {
       if (state.routeDraft) {
         if (e.key === "Escape") {
-          if (state.routeDraft.current) {
+          if (state.routeDraft.nodeDrag) cancelRouteNodeDrag();
+          else if (state.routeDraft.current) {
             state.routeDraft.current = null;
             requestRender();
           } else cancelRouteDraft();

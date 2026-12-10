@@ -733,7 +733,7 @@ class GpsNavigator:
             )
             points = existing.waypoints if existing else ()
             # Legacy whole-route callers can explicitly request a different sampling budget.
-            if existing is None or (stroke_index is None and max_points != 60):
+            if existing is None or route_dict.get("user_created") or (stroke_index is None and max_points != 60):
                 vertices = _preset_vertices(route_dict, max_points)
                 if vertices != [(p.npx, p.npy, p.label) for p in points]:
                     points = tuple(GpsWaypoint(uuid4().hex, area_id, *proj.pixel_to_world(x, y), x, y, label)

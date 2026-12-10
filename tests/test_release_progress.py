@@ -134,6 +134,60 @@ class ReleaseProgressTests(unittest.TestCase):
         self.assertEqual(route_xll["strokes"][0]["points_native"], [[100, 200], [300, 400]])
         self.assertEqual(reloaded.export_route(area, route_xll["id"])["strokes"], xll["strokes"])
 
+    def test_edit_delete_shared_routes_and_reload_gps(self):
+        from ap_map_overlay.gps_router import GpsNavigator
+
+        db = self.db
+        aid = 100000
+        doc = {"kind": "route", "version": 2, "region": "xysg", "name": "路线编辑测试",
+               "author": "测试作者", "source": "https://example.com/route",
+               "strokes": [{"id": "one", "color": "#38D9F5", "label": "1",
+                            "points": [[1000, 1000], [1100, 1100]]}]}
+        _, original = db.import_route(doc)
+        rid = original["id"]
+        db.update_filters(overlay_bigmap_routes_enabled=True, overlay_minimap_routes_enabled=True,
+                          visible_route_ids=[rid])
+        gps = GpsNavigator(db, None)
+        before = gps.load_from_preset_route(aid, original, stroke_index=0)
+        new_doc = {**doc, "author": "", "source": "",
+                   "strokes": [{"id": "one", "color": "#E5B85C", "label": "1",
+                                "points": [[1000, 1000], [1200, 1200]]}]}
+        changed = db.edit_route(aid, rid, original["revision"], new_doc)
+        self.assertEqual(changed["id"], rid)
+        self.assertGreater(changed["revision"], original["revision"])
+        self.assertEqual(changed["author"], doc["author"])
+        self.assertEqual(changed["source"], doc["source"])
+        self.assertEqual(db.visible_route_ids, [rid])
+        self.assertEqual(db.get_visible_routes(aid), [changed])
+        self.assertEqual(db.get_visible_routes(aid, minimap=True), [changed])
+        self.assertEqual(gps.get_snapshot(), before)
+        loaded = gps.load_from_preset_route(aid, changed, stroke_index=0)
+        self.assertEqual((loaded.waypoints[-1].npx, loaded.waypoints[-1].npy), (1200, 1200))
+        self.assertEqual(loaded.route_id, before.route_id)
+        with self.assertRaises(RuntimeError):
+            db.edit_route(aid, rid, original["revision"], new_doc)
+        renamed = db.edit_route(aid, rid, changed["revision"], {**new_doc, "name": "改名后的路线"})
+        self.assertEqual(renamed["name"], "改名后的路线")
+        self.assertEqual(len(list(db.user_routes_dir.glob("*.apbroute.json"))), 1)
+        reloaded = MapDatabase(state_file=db.state_file)
+        saved = reloaded.get_visible_routes(aid)[0]
+        self.assertEqual(saved["id"], rid)
+        self.assertEqual(saved["name"], renamed["name"])
+        self.assertEqual(saved["strokes"], renamed["strokes"])
+        builtin = next(r for r in reloaded.routes_by_area[aid] if not r["user_created"])
+        with self.assertRaises(PermissionError):
+            reloaded.delete_route(aid, builtin["id"], builtin["revision"])
+        with self.assertRaises(PermissionError):
+            reloaded.edit_route(aid, builtin["id"], builtin["revision"], new_doc)
+        reloaded.delete_route(aid, rid, saved["revision"])
+        self.assertEqual(reloaded.get_visible_routes(aid), [])
+        self.assertEqual(reloaded.get_visible_routes(aid, minimap=True), [])
+        self.assertEqual(reloaded.visible_route_ids, [])
+        self.assertEqual(list(reloaded.user_routes_dir.glob("*.apbroute.json")), [])
+        self.assertEqual(MapDatabase(state_file=db.state_file).visible_route_ids, [])
+        with self.assertRaises(KeyError):
+            reloaded.export_route(aid, rid)
+
     def test_independent_poi_sizes_and_persistence(self):
         from ap_map_overlay.database import normalize_poi_size
 
