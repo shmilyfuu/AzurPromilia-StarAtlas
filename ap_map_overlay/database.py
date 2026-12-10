@@ -409,6 +409,7 @@ class MapDatabase:
         self.poi_by_id: dict[str, PoiEntry] = {}
         self.auto_verify_pois_by_area: dict[int, list[PoiEntry]] = {}
         self.routes_by_area: dict[int, list[dict[str, Any]]] = {}
+        self.route_library_version = int(time.time() * 1000)
 
         if state_file is not None:
             self.state_file = Path(state_file)
@@ -448,6 +449,8 @@ class MapDatabase:
         self._load_refresh_chest_candidates()
         self._load_routes()
         self.visible_route_ids = sorted({r["id"] for routes in self.routes_by_area.values() for r in routes})
+        self.user_routes_dir = self.state_file.parent / "routes"
+        self._load_user_routes()
         self._load_or_init_progress()
         diagnostics.sync_settings(self)
 
@@ -609,38 +612,118 @@ class MapDatabase:
             self.pois_by_area.setdefault(aid, []).append(entry)
             self.poi_by_id[pid] = entry
 
+    def _route_from_document(self, doc: dict[str, Any], route_id: str, *, user: bool) -> tuple[int, dict[str, Any]]:
+        if not isinstance(doc, dict):
+            raise ValueError("路线文件格式无效")
+        if user and (doc.get("kind") != "route" or doc.get("version") != 2):
+            raise ValueError("请选择第 2 版 .apbroute.json 路线文件")
+        aid = AREA_KEY_TO_ID.get(str(doc.get("region", "")))
+        if aid not in self.areas:
+            raise ValueError("路线所属区域无效")
+        name = str(doc.get("name") or "").strip()
+        if not name or len(name) > 120:
+            raise ValueError("路线名称须为 1～120 个字符")
+        raw_strokes = doc.get("strokes")
+        if not isinstance(raw_strokes, list) or not raw_strokes or len(raw_strokes) > 512:
+            raise ValueError("路线须包含 1～512 条路径")
+        offset = 3072.0 if aid == 200000 else 0.0
+        proj = self.areas[aid].projection
+        strokes = []
+        point_count = 0
+        for idx, st in enumerate(raw_strokes):
+            if not isinstance(st, dict) or not isinstance(st.get("points"), list):
+                raise ValueError("路径格式无效")
+            color = str(st.get("color", "#E5B85C"))
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                raise ValueError("路线颜色无效")
+            points = []
+            for p in st["points"]:
+                if not isinstance(p, (list, tuple)) or len(p) != 2 or any(type(v) not in (float, int) for v in p):
+                    raise ValueError("路线坐标无效")
+                x, y = map(float, p)
+                if not (math.isfinite(x) and math.isfinite(y)):
+                    raise ValueError("路线坐标无效")
+                if user and not (0 <= x - offset <= proj.width and 0 <= y - offset <= proj.height):
+                    raise ValueError("路线坐标超出所属地图")
+                if not points or points[-1] != [x, y]:
+                    points.append([x, y])
+            point_count += len(points)
+            if len(points) < 2 or point_count > 50000:
+                raise ValueError("每条路径至少需要两个不同点，整套路线最多 50000 点")
+            strokes.append({
+                "id": str(st.get("id") or f"{route_id}-{idx + 1}")[:160],
+                "color": color,
+                "label": str(st.get("label") or (idx + 1))[:120],
+                "points_native": [[x - offset, y - offset] for x, y in points],
+                "points_z7": points,
+            })
+        return aid, {
+            "id": route_id, "name": name, "author": str(doc.get("author") or "")[:240],
+            "source": str(doc.get("source") or "")[:2048],
+            "description": str(doc.get("description") or "")[:4096],
+            "user_created": user, "strokes": strokes,
+        }
+
     def _load_routes(self) -> None:
         rt_dir = RAW_APBM_DIR / "assets" / "routes"
-        if not rt_dir.exists():
-            return
         for fn in sorted(rt_dir.glob("*.apbroute.json")):
-            d = json.loads(fn.read_text(encoding="utf-8"))
-            rkey = d.get("region", "")
-            aid = AREA_KEY_TO_ID.get(rkey)
-            if not aid:
-                continue
-            strokes_out = []
-            for st in d.get("strokes", []):
-                pts_native = []
-                for zx, zy in st.get("points", []):
-                    if aid == 200000:
-                        pts_native.append([float(zx) - 3072.0, float(zy) - 3072.0])
-                    else:
-                        pts_native.append([float(zx), float(zy)])
-                strokes_out.append({
-                    "id": st.get("id", ""),
-                    "color": st.get("color", "#E5B85C"),
-                    "label": st.get("label", ""),
-                    "points_native": pts_native,
-                    "points_z7": st.get("points", []),
-                })
-            self.routes_by_area.setdefault(aid, []).append({
-                "id": fn.stem,
-                "name": d.get("name", fn.stem),
-                "author": d.get("author", ""),
-                "description": d.get("description", ""),
-                "strokes": strokes_out,
-            })
+            doc = json.loads(fn.read_text(encoding="utf-8"))
+            aid, route = self._route_from_document(doc, fn.stem, user=False)
+            self.routes_by_area.setdefault(aid, []).append(route)
+
+    def _load_user_routes(self) -> None:
+        for fn in sorted(self.user_routes_dir.glob("user-*.apbroute.json")):
+            try:
+                doc = json.loads(fn.read_text(encoding="utf-8"))
+                aid, route = self._route_from_document(doc, fn.stem, user=True)
+                self.routes_by_area.setdefault(aid, []).append(route)
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
+                log.warning("用户路线读取失败 %s: %s", fn.name, exc)
+
+    def route_catalog(self) -> dict[str, Any]:
+        with self._lock:
+            return {"route_version": self.route_library_version,
+                    "routes_by_area": {aid: list(routes) for aid, routes in self.routes_by_area.items()}}
+
+    def _route_document(self, aid: int, route: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "app": "APbetterMap", "kind": "route", "version": 2,
+            "region": AREA_ID_TO_KEY[aid], "name": route["name"],
+            "author": route.get("author", ""), "source": route.get("source", ""),
+            "description": route.get("description", ""),
+            "strokes": [{"id": st["id"], "color": st["color"], "label": st["label"],
+                         "points": st["points_z7"]} for st in route["strokes"]],
+        }
+
+    def export_route(self, area_id: int, route_id: str) -> dict[str, Any]:
+        with self._lock:
+            route = next((r for r in self.routes_by_area.get(area_id, []) if r["id"] == route_id), None)
+            if route is None:
+                raise KeyError("路线不存在")
+            return self._route_document(area_id, route)
+
+    def import_route(self, doc: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            rid = "user-" + uuid.uuid4().hex + ".apbroute"
+            aid, route = self._route_from_document(doc, rid, user=True)
+            names = {r["name"] for r in self.routes_by_area.get(aid, [])}
+            original_name = route["name"]
+            suffix = 2
+            while route["name"] in names:
+                tail = f"（{suffix}）"
+                route["name"] = original_name[:120 - len(tail)] + tail
+                suffix += 1
+            self.user_routes_dir.mkdir(parents=True, exist_ok=True)
+            dest = self.user_routes_dir / (rid + ".json")
+            tmp = dest.with_suffix(".tmp")
+            try:
+                tmp.write_text(json.dumps(self._route_document(aid, route), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+                os.replace(tmp, dest)
+            finally:
+                tmp.unlink(missing_ok=True)
+            self.routes_by_area[aid] = [*self.routes_by_area.get(aid, []), route]
+            self.route_library_version += 1
+            return aid, route
 
     def _load_or_init_progress(self) -> None:
         backup = self.state_file.with_suffix(".bak")

@@ -33,6 +33,8 @@
     gps: null,
     knownGpsVersion: -1,
     gpsDrawMode: false,
+    routeDraft: null,
+    routeVersion: -1,
     previewRoute: null,
     hoverStroke: null,
     guideOpen: false,
@@ -738,6 +740,7 @@
     }
 
     if (state.filters.overlay_minimap_gps_enabled && state.previewRoute) drawPresetPreview();
+    drawRouteDraft();
 
     if (state.viewMode === "overlay") {
       ctx.save();
@@ -803,7 +806,13 @@
   }
 
   canvas.addEventListener("mousedown", (e) => {
-    if (e.button !== 0) return;
+    if (state.routeDraft && e.button === 0) {
+      e.preventDefault();
+      beginRouteStroke(e);
+      return;
+    }
+    if (e.button !== 0 && !(state.routeDraft && (e.button === 1 || e.button === 2))) return;
+    if (state.routeDraft) e.preventDefault();
     state.dragging = true;
     state.dragMoved = false;
     state.dragStartX = e.clientX;
@@ -813,6 +822,10 @@
   });
 
   window.addEventListener("mousemove", (e) => {
+    if (state.routeDraft?.current) {
+      extendRouteStroke(e);
+      return;
+    }
     if (state.dragging) {
       const dx = e.clientX - state.dragStartX;
       const dy = e.clientY - state.dragStartY;
@@ -822,6 +835,7 @@
       requestRender();
       return;
     }
+    if (state.routeDraft) return;
     if (e.target === canvas) {
       const hit = hitTestPoi(e.clientX, e.clientY);
       if (hit !== state.hoveredPoi) {
@@ -833,6 +847,7 @@
   });
 
   canvas.addEventListener("contextmenu", async (e) => {
+    if (state.routeDraft) { e.preventDefault(); return; }
     if (state.gpsDrawMode) {
       e.preventDefault();
       await undoGpsWaypoint();
@@ -840,8 +855,13 @@
   });
 
   window.addEventListener("mouseup", async (e) => {
+    if (state.routeDraft?.current && e.button === 0) {
+      finishRouteStroke(e);
+      return;
+    }
     if (!state.dragging) return;
     state.dragging = false;
+    if (state.routeDraft) return;
     if (!state.dragMoved && e.target === canvas) {
       const hitWpIdx = hitTestGpsWaypoint(e.clientX, e.clientY);
       if (hitWpIdx >= 0) {
@@ -875,6 +895,7 @@
     "wheel",
     (e) => {
       e.preventDefault();
+      if (state.routeDraft?.current) return;
       const [nx, ny] = screenToNative(e.clientX, e.clientY);
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
       const nextZoom = Math.min(4.5, Math.max(0.08, state.camZoom * factor));
@@ -973,6 +994,7 @@
 
   function switchArea(newAreaId, manual) {
     if (newAreaId === state.currentAreaId) return;
+    if (state.routeDraft) return;
     state.currentAreaId = newAreaId;
     state.loadedAreaId = 0;
     state.knownVersion = -1;
@@ -983,22 +1005,23 @@
     buildAreaTabs();
     populateGpsPresetRoutes();
     renderPersistentRoutes();
+    renderRouteLibrary();
     renderGpsPanel();
   }
 
   function setGpsDrawMode(on) {
-    state.gpsDrawMode = Boolean(on && state.filters.overlay_minimap_gps_enabled);
+    state.gpsDrawMode = Boolean(on && !state.routeDraft && state.filters.overlay_minimap_gps_enabled);
     canvas.classList.toggle("gps-drawing", state.gpsDrawMode);
     canvas.style.cursor = state.gpsDrawMode ? "crosshair" : "grab";
     const btnTop = document.getElementById("btnGpsDrawTop");
     const btnSide = document.getElementById("btnGpsDrawSide");
     if (btnTop) {
       btnTop.classList.toggle("active", state.gpsDrawMode);
-      btnTop.textContent = state.gpsDrawMode ? "完成 GPS 画线" : "GPS 画线领航";
+      btnTop.textContent = state.gpsDrawMode ? "完成航点编辑" : "GPS 加航点";
     }
     if (btnSide) {
       btnSide.classList.toggle("active", state.gpsDrawMode);
-      btnSide.textContent = state.gpsDrawMode ? "完成" : "画线";
+      btnSide.textContent = state.gpsDrawMode ? "完成" : "加航点";
     }
     if (state.gpsDrawMode) {
       state.guideOpen = false;
@@ -1185,13 +1208,240 @@
     renderPersistentRoutes();
   }
 
+  function applyRouteCatalog(data) {
+    if (!data.routes_by_area || data.route_version <= state.routeVersion) return;
+    state.routeVersion = data.route_version;
+    for (const a of state.areas) a.routes = data.routes_by_area[a.area_id] || [];
+    populateGpsPresetRoutes();
+    renderPersistentRoutes();
+    renderRouteLibrary();
+    requestRender();
+  }
+
+  function renderRouteLibrary(preferred) {
+    const sel = document.getElementById("routeLibrarySelect");
+    const previous = preferred || sel.value;
+    const routes = state.areaMap[state.currentAreaId]?.routes || [];
+    sel.replaceChildren(new Option("选择路线", ""));
+    for (const rt of routes) sel.add(new Option(rt.name, rt.id));
+    if (routes.some(rt => rt.id === previous)) sel.value = previous;
+    document.getElementById("btnRouteExport").disabled = !sel.value || Boolean(state.routeDraft);
+  }
+
+  function updateRouteEditor() {
+    const d = state.routeDraft;
+    document.getElementById("routeEditor").hidden = !d;
+    document.getElementById("btnRouteNew").disabled = Boolean(d);
+    document.getElementById("btnRouteImport").disabled = Boolean(d);
+    document.getElementById("routeLibrarySelect").disabled = Boolean(d);
+    document.getElementById("gpsPresetSelect").disabled = Boolean(d);
+    document.getElementById("btnModeOverlay").disabled = Boolean(d);
+    document.getElementById("btnRouteUndo").disabled = !d || !d.history.length || d.saving;
+    document.getElementById("btnRouteSave").disabled = !d || !d.strokes.length || d.saving;
+    document.getElementById("btnRouteCancel").disabled = Boolean(d?.saving);
+    document.getElementById("btnRouteExport").disabled = Boolean(d) || !document.getElementById("routeLibrarySelect").value;
+    canvas.classList.toggle("route-drawing", Boolean(d));
+    canvas.style.cursor = d ? "crosshair" : "grab";
+    requestRender();
+  }
+
+  function startRouteDraft() {
+    if (state.routeDraft) return;
+    setGpsDrawMode(false);
+    closePresetSegments();
+    closePoiCard();
+    state.viewMode = "atlas";
+    syncModeButtons();
+    state.routeDraft = {areaId: state.currentAreaId, strokes: [], history: [], current: null, saving: false};
+    document.getElementById("routeName").value = "";
+    buildAreaTabs();
+    updateRouteEditor();
+    document.getElementById("routeName").focus();
+  }
+
+  function cancelRouteDraft(force = false) {
+    const d = state.routeDraft;
+    if (!d || d.saving) return;
+    if (!force && d.strokes.length && !confirm("放弃本次未保存的路线？")) return;
+    state.routeDraft = null;
+    state.dragging = false;
+    buildAreaTabs();
+    updateRouteEditor();
+  }
+
+  function routePoint(e) {
+    const area = state.areaMap[state.currentAreaId];
+    const [x, y] = screenToNative(e.clientX, e.clientY);
+    return [Math.max(0, Math.min(area.width, x)), Math.max(0, Math.min(area.height, y))];
+  }
+
+  function beginRouteStroke(e) {
+    const d = state.routeDraft;
+    if (!d || d.saving || d.current) return;
+    const color = document.getElementById("routeColor").value;
+    let point = routePoint(e);
+    const last = d.strokes.at(-1);
+    const endpoint = last?.points_native.at(-1);
+    const join = Boolean(endpoint && last.color === color && Math.hypot(point[0] - endpoint[0], point[1] - endpoint[1]) * state.camZoom <= 10);
+    if (join) point = [...endpoint];
+    d.current = {points: [point], color, join, straight: null};
+    requestRender();
+  }
+
+  function extendRouteStroke(e, final = false) {
+    const stroke = state.routeDraft?.current;
+    if (!stroke) return;
+    const point = routePoint(e);
+    const pts = stroke.points;
+    if (e.shiftKey) {
+      if (stroke.straight === null) {
+        stroke.straight = pts.length - 1;
+        pts.push(point);
+      } else pts[stroke.straight + 1] = point;
+    } else {
+      if (stroke.straight !== null) stroke.straight = null;
+      const last = pts.at(-1);
+      const distance = Math.hypot(point[0] - last[0], point[1] - last[1]);
+      if (distance > 0 && (final || distance * state.camZoom >= 3)) pts.push(point);
+    }
+    requestRender();
+  }
+
+  function finishRouteStroke(e) {
+    const d = state.routeDraft;
+    extendRouteStroke(e, true);
+    const stroke = d.current;
+    d.current = null;
+    const points = stroke.points.filter((p,i,a) => !i || p[0] !== a[i-1][0] || p[1] !== a[i-1][1]);
+    if (points.length >= 2) {
+      if (stroke.join) {
+        const last = d.strokes.at(-1);
+        d.history.push({index: d.strokes.length - 1, length: last.points_native.length});
+        last.points_native.push(...points.slice(1));
+      } else {
+        d.history.push({index: d.strokes.length, length: 0});
+        d.strokes.push({color: stroke.color, points_native: points});
+      }
+    }
+    updateRouteEditor();
+  }
+
+  function undoRouteStroke() {
+    const d = state.routeDraft;
+    if (!d || d.saving || d.current || !d.history.length) return;
+    const entry = d.history.pop();
+    if (entry.length) d.strokes[entry.index].points_native.length = entry.length;
+    else d.strokes.splice(entry.index, 1);
+    updateRouteEditor();
+  }
+
+  function drawRouteDraft() {
+    const d = state.routeDraft;
+    if (!d) return;
+    const paths = [...d.strokes];
+    if (d.current) paths.push({color: d.current.color, points_native: d.current.points});
+    ctx.save();
+    ctx.lineCap = ctx.lineJoin = "round";
+    for (const st of paths) {
+      const pts = st.points_native;
+      if (pts.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(...nativeToScreen(...pts[0]));
+      for (const point of pts.slice(1)) ctx.lineTo(...nativeToScreen(...point));
+      ctx.strokeStyle = "#111b25";
+      ctx.lineWidth = 5.4;
+      ctx.stroke();
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  async function importRouteDocument(doc) {
+    const response = await fetch("/api/routes/import", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(doc)});
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "路线文件格式无效");
+    applyRouteCatalog(result);
+    if (result.area_id === state.currentAreaId) renderRouteLibrary(result.route_id);
+    showToast({title: "路线已保存", detail: state.areaMap[result.area_id]?.name || ""});
+    return result;
+  }
+
+  async function saveRouteDraft() {
+    const d = state.routeDraft;
+    if (!d || d.saving || !d.strokes.length || d.current) return;
+    const name = document.getElementById("routeName").value.trim();
+    if (!name) { document.getElementById("routeName").focus(); return; }
+    const region = state.areaMap[d.areaId].area_key;
+    const offset = d.areaId === 200000 ? 3072 : 0;
+    const doc = {kind: "route", version: 2, region, name, author: "", description: "",
+      strokes: d.strokes.map((st,i) => ({id: "stroke-" + (i + 1), label: String(i + 1), color: st.color,
+        points: st.points_native.map(([x,y]) => [Math.round((x + offset)*100)/100, Math.round((y + offset)*100)/100])}))};
+    d.saving = true;
+    updateRouteEditor();
+    try {
+      const result = await importRouteDocument(doc);
+      d.saving = false;
+      cancelRouteDraft(true);
+      renderRouteLibrary(result.route_id);
+    } catch (err) {
+      d.saving = false;
+      updateRouteEditor();
+      showToast({title: "保存路线失败", detail: err.message});
+    }
+  }
+
+  function bindRouteEditor() {
+    const sel = document.getElementById("routeLibrarySelect");
+    sel.onchange = () => { document.getElementById("btnRouteExport").disabled = !sel.value; };
+    document.getElementById("btnRouteNew").onclick = startRouteDraft;
+    document.getElementById("btnRouteUndo").onclick = undoRouteStroke;
+    document.getElementById("btnRouteCancel").onclick = () => cancelRouteDraft();
+    document.getElementById("btnRouteSave").onclick = saveRouteDraft;
+    const file = document.getElementById("routeImportFile");
+    document.getElementById("btnRouteImport").onclick = () => file.click();
+    file.onchange = async () => {
+      const f = file.files[0];
+      file.value = "";
+      if (!f || state.routeDraft) return;
+      try {
+        if (f.size > 8 * 1024 * 1024) throw new Error("路线文件超过 8 MiB");
+        await importRouteDocument(JSON.parse((await f.text()).replace(/^\uFEFF/, "")));
+      } catch (err) { showToast({title: "导入失败", detail: err.message}); }
+    };
+    document.getElementById("btnRouteExport").onclick = async () => {
+      const aid = state.currentAreaId;
+      const rid = sel.value;
+      if (!rid) return;
+      try {
+        const response = await fetch(`/api/routes/export?area_id=${aid}&route_id=${encodeURIComponent(rid)}`);
+        if (!response.ok) throw new Error("读取路线失败");
+        const doc = await response.json();
+        const url = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], {type: "application/json"}));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = (doc.name || "路线").replace(/[<>:"/\\|?*]/g, "_") + ".apbroute.json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) { showToast({title: "导出失败", detail: err.message}); }
+    };
+    window.addEventListener("blur", () => {
+      if (state.routeDraft?.current) {
+        state.routeDraft.current = null;
+        requestRender();
+      }
+      state.dragging = false;
+    });
+  }
+
   function populateGpsPresetRoutes() {
     const sel = document.getElementById("gpsPresetSelect");
     if (!sel) return;
     const area = state.areaMap[state.currentAreaId];
     const routes = (area && area.routes) || [];
     closePresetSegments();
-    sel.innerHTML = `<option value="">载入内置扫图路线为 GPS…</option>`;
+    sel.innerHTML = `<option value="">从路线库选择领航路线…</option>`;
     routes.forEach((rt, idx) => {
       const opt = document.createElement("option");
       opt.value = String(idx);
@@ -1216,14 +1466,15 @@
 
   function importPresetStroke(routeIndex, strokeIndex) {
     const areaId = state.currentAreaId;
-    const stroke = state.areaMap[areaId].routes[routeIndex].strokes[strokeIndex];
+    const route = state.areaMap[areaId].routes[routeIndex];
+    const stroke = route.strokes[strokeIndex];
     const choice = ++presetChoice;
     // A quick series of clicks must reach the navigator in the same order.
     pendingImport = pendingImport.then(async () => {
       const resp = await fetch("/api/gps/from_route", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ area_id: areaId, route_index: routeIndex, stroke_index: strokeIndex }),
+        body: JSON.stringify({ area_id: areaId, route_id: route.id, stroke_index: strokeIndex }),
       });
       if (!resp.ok) throw new Error("载入失败");
       const data = await resp.json();
@@ -1240,7 +1491,7 @@
   }
 
   function choosePreset(value) {
-    if (!state.filters.overlay_minimap_gps_enabled) return;
+    if (!state.filters.overlay_minimap_gps_enabled || state.routeDraft) return;
     closePresetSegments();
     if (value === "") return;
     const routeIndex = Number(value);
@@ -1434,7 +1685,9 @@
       btn.type = "button";
       btn.className = `area-tab ${a.area_id === state.currentAreaId ? "active" : ""}`;
       btn.textContent = a.name;
+      btn.disabled = Boolean(state.routeDraft);
       btn.onclick = async () => {
+        if (state.routeDraft) return;
         switchArea(a.area_id, true);
         await refreshLive();
         fitCurrentArea();
@@ -1513,10 +1766,11 @@
     const seq = ++state.reqSeq;
 
     try {
-      const resp = await fetch(`/api/live?area_id=${requestedArea}&known_version=${knownVer}`, { cache: "no-store" });
+      const resp = await fetch(`/api/live?area_id=${requestedArea}&known_version=${knownVer}&known_route_version=${state.routeVersion}`, { cache: "no-store" });
       const data = await resp.json();
       if (seq < state.reqSeq) return; // Drop stale out-of-order response!
 
+      if (data.routes_by_area) applyRouteCatalog(data);
       const v = data.vision;
       state.vision = v;
       if (data.gps && (state.knownGpsVersion === requestedGpsVersion || data.gps.gps_version >= state.knownGpsVersion)) {
@@ -1532,7 +1786,7 @@
 
       // Auto-follow game area change cleanly without installing wrong-area POIs!
       if (
-        state.followVisionArea &&
+        state.followVisionArea && !state.routeDraft &&
         v.window_found &&
         v.active_area_id !== state.currentAreaId &&
         state.areaMap[v.active_area_id]
@@ -1612,11 +1866,14 @@
     state.filterGroups = boot.filter_groups || [];
     for (const g of state.filterGroups) state.groupMeta[g.id] = g;
     state.filters = boot.filters;
+    state.routeVersion = boot.route_version ?? -1;
     state.stats = boot.stats;
 
     buildAreaTabs();
     populateGpsPresetRoutes();
     renderPersistentRoutes();
+    renderRouteLibrary();
+    bindRouteEditor();
     syncModeButtons();
     renderFilterChips();
     renderAutoFeed();
@@ -1728,6 +1985,7 @@
       fitCurrentArea();
     };
     document.getElementById("btnModeOverlay").onclick = () => {
+      if (state.routeDraft) return;
       state.viewMode = "overlay";
       syncModeButtons();
       if (!(state.vision && state.vision.big_map_view)) {
@@ -1738,6 +1996,7 @@
     };
     document.getElementById("btnFitMap").onclick = () => fitCurrentArea();
     document.getElementById("btnFocusPlayer").onclick = () => {
+      if (state.routeDraft) return;
       if (state.vision && state.vision.player_known) {
         if (state.vision.active_area_id !== state.currentAreaId) {
           switchArea(state.vision.active_area_id, false);
@@ -1753,6 +2012,18 @@
     };
 
     window.addEventListener("keydown", async (e) => {
+      if (state.routeDraft) {
+        if (e.key === "Escape") {
+          if (state.routeDraft.current) {
+            state.routeDraft.current = null;
+            requestRender();
+          } else cancelRouteDraft();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
+          e.preventDefault();
+          undoRouteStroke();
+        }
+        return;
+      }
       if (e.key === "Escape" && state.gpsDrawMode) {
         setGpsDrawMode(false);
         return;

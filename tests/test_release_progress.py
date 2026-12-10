@@ -87,6 +87,53 @@ class ReleaseProgressTests(unittest.TestCase):
         reloaded.update_filters(overlay_bigmap_routes_enabled=True, visible_route_ids=[])
         self.assertEqual(reloaded.get_visible_routes(aid), [])
 
+    def test_shared_user_route_library_and_round_trip(self):
+        from ap_map_overlay.gps_router import GpsNavigator
+
+        db = self.db
+        aid = 100000
+        doc = {"app": "APbetterMap", "kind": "route", "version": 2, "region": "xysg",
+               "name": "自绘巡查", "author": "路线作者", "source": "https://example.com/route",
+               "strokes": [{"id": "one", "color": "#38D9F5", "label": "第一段",
+                            "points": [[1000, 1000], [1100, 1000], [1100, 1100]]}]}
+        initial = db.route_library_version
+        aid2, route = db.import_route(doc)
+        self.assertEqual(aid2, aid)
+        rid = route["id"]
+        self.assertGreater(db.route_library_version, initial)
+        self.assertNotIn(rid, db.visible_route_ids)
+        self.assertEqual(db.export_route(aid, rid)["strokes"], doc["strokes"])
+        self.assertEqual(db.export_route(aid, rid)["source"], doc["source"])
+        self.assertEqual(len(list(db.user_routes_dir.glob("*.apbroute.json"))), 1)
+        db.update_filters(overlay_bigmap_routes_enabled=True, overlay_minimap_routes_enabled=True,
+                          overlay_minimap_gps_enabled=False, visible_route_ids=[rid])
+        self.assertEqual([r["id"] for r in db.get_visible_routes(aid)], [rid])
+        self.assertEqual([r["id"] for r in db.get_visible_routes(aid, minimap=True)], [rid])
+        gps = GpsNavigator(db, None)
+        gps.load_from_preset_route(aid, route, stroke_index=0)
+        self.assertEqual([(p.npx, p.npy) for p in gps.get_snapshot().waypoints],
+                         [(1000, 1000), (1100, 1000), (1100, 1100)])
+        self.assertEqual(db.visible_route_ids, [rid])
+        reloaded = MapDatabase(state_file=db.state_file)
+        self.assertEqual(reloaded.export_route(aid, rid), db.export_route(aid, rid))
+        self.assertEqual([r["id"] for r in reloaded.get_visible_routes(aid)], [rid])
+        _, duplicate = reloaded.import_route(doc)
+        self.assertNotEqual(duplicate["id"], rid)
+        self.assertNotEqual(duplicate["name"], route["name"])
+        self.assertEqual(reloaded.visible_route_ids, [rid])
+        with self.assertRaises(ValueError):
+            reloaded.import_route({**doc, "strokes": [{"points": [[0, 0], [float("nan"), 1]]}]})
+        with self.assertRaises(ValueError):
+            reloaded.import_route({**doc, "region": "invalid"})
+        self.assertEqual(len(list(reloaded.user_routes_dir.glob("*.apbroute.json"))), 2)
+        xll = {**doc, "region": "xll", "name": "夏露露路线",
+               "strokes": [{"id": "one", "color": "#38D9F5", "label": "1",
+                            "points": [[3172, 3272], [3372, 3472]]}]}
+        area, route_xll = reloaded.import_route(xll)
+        self.assertEqual(area, 200000)
+        self.assertEqual(route_xll["strokes"][0]["points_native"], [[100, 200], [300, 400]])
+        self.assertEqual(reloaded.export_route(area, route_xll["id"])["strokes"], xll["strokes"])
+
     def test_independent_poi_sizes_and_persistence(self):
         from ap_map_overlay.database import normalize_poi_size
 

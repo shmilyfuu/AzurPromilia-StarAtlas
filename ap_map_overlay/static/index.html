@@ -77,6 +77,29 @@
         </label>
       </div>
 
+      <section class="gps-box" id="routeLibraryPanel" aria-label="路线库">
+        <div class="section-head"><span>路线库</span></div>
+        <select id="routeLibrarySelect" class="gps-preset-select" aria-label="选择路线库中的路线"></select>
+        <div class="route-library-actions">
+          <button type="button" class="gps-mini-btn primary" id="btnRouteNew">新建路线</button>
+          <button type="button" class="gps-mini-btn" id="btnRouteImport">导入</button>
+          <button type="button" class="gps-mini-btn" id="btnRouteExport">导出</button>
+          <input type="file" id="routeImportFile" accept=".json" hidden />
+        </div>
+        <div id="routeEditor" hidden>
+          <div class="route-editor-name">
+            <input id="routeName" class="search-input" maxlength="120" placeholder="路线名称" aria-label="路线名称" />
+            <input type="color" id="routeColor" value="#38d9f5" aria-label="路线颜色" title="路线颜色" />
+          </div>
+          <div class="route-editor-hint">左键拖动绘制，Shift 直线。接续终点可合并分段，右键拖动平移，滚轮缩放。</div>
+          <div class="route-library-actions">
+            <button type="button" class="gps-mini-btn" id="btnRouteUndo">撤销</button>
+            <button type="button" class="gps-mini-btn" id="btnRouteCancel">取消</button>
+            <button type="button" class="gps-mini-btn primary" id="btnRouteSave">保存</button>
+          </div>
+        </div>
+      </section>
+
       <section class="gps-box" id="persistentRoutePanel" aria-label="常驻路线">
         <div class="section-head"><span>常驻路线</span></div>
         <label class="switch-row"><span>大地图路线</span><input type="checkbox" id="overlay_bigmap_routes_enabled" /></label>
@@ -105,13 +128,13 @@
           <button type="button" class="gps-mini-btn" id="btnGpsNew" title="归档当前路线并开启一条全新的独立路线">＋新线</button>
         </div>
         <div class="gps-btn-row">
-          <button type="button" class="gps-mini-btn primary" id="btnGpsDrawSide">画线</button>
+          <button type="button" class="gps-mini-btn primary" id="btnGpsDrawSide">加航点</button>
           <button type="button" class="gps-mini-btn" id="btnGpsRestart" disabled title="回到 #1 起点重新激活本条路线">重跑</button>
           <button type="button" class="gps-mini-btn" id="btnGpsUndo" disabled>退一步</button>
           <button type="button" class="gps-mini-btn" id="btnGpsClear" disabled>删本线</button>
         </div>
-        <select id="gpsPresetSelect" class="gps-preset-select" aria-label="从内置扫图路线载入 GPS">
-          <option value="">载入内置扫图路线为独立 GPS…</option>
+        <select id="gpsPresetSelect" class="gps-preset-select" aria-label="从路线库载入 GPS">
+          <option value="">从路线库选择领航路线…</option>
         </select>
         <div id="gpsPresetSegments" hidden>
           <div class="segment-heading">
@@ -139,7 +162,7 @@
     </aside>
 
     <div class="top-bar">
-      <button type="button" class="pill-btn gps-pill" id="btnGpsDrawTop">GPS 画线领航</button>
+      <button type="button" class="pill-btn gps-pill" id="btnGpsDrawTop">GPS 加航点</button>
       <button type="button" class="pill-btn active" id="btnModeAtlas">高清星图全览</button>
       <button type="button" class="pill-btn" id="btnModeOverlay">桌面投影预览</button>
       <button type="button" class="pill-btn" id="btnFocusPlayer">定位角色</button>

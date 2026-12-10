@@ -898,3 +898,12 @@ body {
 .poi-size-row input { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent-mint); cursor: pointer; }
 .poi-size-row output { text-align: right; font-variant-numeric: tabular-nums; }
 .toggle-list .poi-size-row { grid-column: 1 / -1; }
+
+.route-library-actions { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 5px; }
+#routeEditor:not([hidden]) { display: flex; flex-direction: column; gap: 6px; }
+#routeEditor[hidden], #routeImportFile[hidden] { display: none; }
+.route-editor-name { display: grid; grid-template-columns: minmax(0,1fr) 32px; align-items: center; gap: 5px; }
+.route-editor-name input[type=color] { width: 32px; height: 30px; border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); background: var(--bg-pill); cursor: pointer; }
+.route-editor-hint { color: var(--ink-muted); font-size: 11.5px; line-height: 1.4; }
+#mapCanvas.route-drawing { cursor: crosshair; }
+#mapCanvas.route-drawing:active { cursor: crosshair; }

@@ -71,6 +71,7 @@ class GpsSwitchReq(BaseModel):
 class GpsPresetReq(BaseModel):
     area_id: int
     route_index: int = 0
+    route_id: str | None = None
     stroke_index: int | None = None
 
 
@@ -158,6 +159,7 @@ def create_web_app(
             })
         return JSONResponse({
             "areas": areas_meta,
+            "route_version": db.route_library_version,
             "filter_groups": FILTER_GROUPS,
             "state_version": db.state_version,
             **metadata(),
@@ -166,7 +168,7 @@ def create_web_app(
         })
 
     @app.get("/api/live")
-    async def api_live(area_id: int | None = None, known_version: int = -1) -> JSONResponse:
+    async def api_live(area_id: int | None = None, known_version: int = -1, known_route_version: int = -1) -> JSONResponse:
         snap = engine.get_snapshot()
         view_dict = None
         if snap.big_map_view is not None:
@@ -239,10 +241,35 @@ def create_web_app(
                 "overlay_gps_draw": overlay_gps_draw,
             },
         }
+        catalog = db.route_catalog()
+        payload["route_version"] = catalog["route_version"]
+        if known_route_version != catalog["route_version"]:
+            payload["routes_by_area"] = catalog["routes_by_area"]
         if not unchanged:
             payload["pois"] = pois
             payload["stats"] = db.stats_summary(target_aid)
         return JSONResponse(payload)
+
+    @app.get("/api/routes")
+    async def api_routes() -> JSONResponse:
+        return JSONResponse(db.route_catalog())
+
+    @app.post("/api/routes/import")
+    async def api_import_route(doc: dict[str, Any]) -> JSONResponse:
+        try:
+            aid, route = db.import_route(doc)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail="路线保存失败，请检查存档目录权限") from exc
+        return JSONResponse({"ok": True, "area_id": aid, "route_id": route["id"], **db.route_catalog()})
+
+    @app.get("/api/routes/export")
+    async def api_export_route(area_id: int, route_id: str) -> JSONResponse:
+        try:
+            return JSONResponse(db.export_route(area_id, route_id))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="路线不存在") from exc
 
     @app.get("/api/filters")
     async def api_get_filters() -> JSONResponse:
@@ -350,10 +377,14 @@ def create_web_app(
     @app.post("/api/gps/from_route")
     async def api_gps_from_route(req: GpsPresetReq) -> JSONResponse:
         routes = db.routes_by_area.get(req.area_id, [])
-        if req.route_index < 0 or req.route_index >= len(routes):
-            raise HTTPException(status_code=404, detail="Preset route not found")
+        if req.route_id is not None:
+            route = next((r for r in routes if r["id"] == req.route_id), None)
+        else:
+            route = routes[req.route_index] if 0 <= req.route_index < len(routes) else None
+        if route is None:
+            raise HTTPException(status_code=404, detail="路线不存在")
         try:
-            gs = gps_nav.load_from_preset_route(req.area_id, routes[req.route_index], stroke_index=req.stroke_index)
+            gs = gps_nav.load_from_preset_route(req.area_id, route, stroke_index=req.stroke_index)
         except IndexError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return JSONResponse({"ok": bool(gs.waypoints), "loaded_count": len(gs.waypoints), "gps": gs.to_api_dict()})
