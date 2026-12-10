@@ -106,9 +106,9 @@
     if (!area) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const railOffset = 336;
-    const availW = Math.max(400, w - railOffset - 32);
-    const availH = Math.max(320, h - 48);
+    const railOffset = document.getElementById("controlRail").getBoundingClientRect().right + 12;
+    const availW = Math.max(100, w - railOffset - 24);
+    const availH = Math.max(100, h - 48);
 
     let minX = 0, minY = 0, maxX = area.width, maxY = area.height;
     if (area.boundary_z7 && area.boundary_z7.length > 4) {
@@ -139,7 +139,7 @@
     state.camZoom = 0.88;
     const cx = area.area_id === 200000 ? 1024 : 3150;
     const cy = area.area_id === 200000 ? 1024 : 3850;
-    state.camLeft = cx - (316 + (window.innerWidth - 316) * 0.5) / state.camZoom;
+    state.camLeft = cx - ((document.getElementById("controlRail").getBoundingClientRect().right + window.innerWidth) * 0.5) / state.camZoom;
     state.camTop = cy - (window.innerHeight * 0.5) / state.camZoom;
     requestRender();
   }
@@ -753,7 +753,13 @@
       ctx.strokeStyle = "rgba(229, 184, 92, 0.36)";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(bx, by, tw + 28, 28, 14);
+      const bw = tw + 28, bh = 28, radius = 14;
+      ctx.moveTo(bx + radius, by);
+      ctx.arcTo(bx + bw, by, bx + bw, by + bh, radius);
+      ctx.arcTo(bx + bw, by + bh, bx, by + bh, radius);
+      ctx.arcTo(bx, by + bh, bx, by, radius);
+      ctx.arcTo(bx, by, bx + bw, by, radius);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = "#E5B85C";
@@ -978,7 +984,7 @@
   function updatePoiCardPosition() {
     if (!state.selectedPoi || !poiCard.classList.contains("visible")) return;
     const [sx, sy] = nativeToScreen(state.selectedPoi.npx, state.selectedPoi.npy);
-    const left = Math.min(window.innerWidth - 296, Math.max(344, sx + 18));
+    const left = Math.min(window.innerWidth - 296, Math.max(document.getElementById("controlRail").getBoundingClientRect().right + 8, sx + 18));
     const top = Math.min(window.innerHeight - 170, Math.max(16, sy - 36));
     poiCard.style.left = `${left}px`;
     poiCard.style.top = `${top}px`;
@@ -1365,11 +1371,11 @@
     const candidates = d.strokes.map((st, i) => ({st, i})).reverse();
     if (d.selected >= 0) candidates.sort((a,b) => Number(b.i === d.selected) - Number(a.i === d.selected));
     const matched = candidates.find(({st}) => {
-      const endpoint = st.points_native.at(-1);
+      const endpoint = st.points_native[st.points_native.length - 1];
       return endpoint && st.color.toLowerCase() === color.toLowerCase() &&
         Math.hypot(point[0] - endpoint[0], point[1] - endpoint[1]) * state.camZoom <= 10;
     });
-    if (matched) point = [...matched.st.points_native.at(-1)];
+    if (matched) point = [...matched.st.points_native[matched.st.points_native.length - 1]];
     d.current = {points: [point], color, join: Boolean(matched), joinIndex: matched?.i ?? -1, straight: null};
     requestRender();
   }
@@ -1386,7 +1392,7 @@
       } else pts[stroke.straight + 1] = point;
     } else {
       if (stroke.straight !== null) stroke.straight = null;
-      const last = pts.at(-1);
+      const last = pts[pts.length - 1];
       const distance = Math.hypot(point[0] - last[0], point[1] - last[1]);
       if (distance > 0 && (final || distance * state.camZoom >= 3)) pts.push(point);
     }
@@ -1840,6 +1846,7 @@
     state.hoverStroke = null;
     document.getElementById("gpsPresetSelect").value = "";
     document.getElementById("gpsPresetSegments").hidden = true;
+    document.querySelector(".workspace").classList.remove("preset-segments-open");
     document.getElementById("gpsSegmentGrid").replaceChildren();
     requestRender();
   }
@@ -1907,6 +1914,7 @@
       grid.appendChild(pill);
     });
     document.getElementById("gpsPresetSegments").hidden = false;
+    document.querySelector(".workspace").classList.add("preset-segments-open");
     renderGpsPanel();
     framePreset(route.strokes.flatMap(stroke => stroke.points_native));
   }
@@ -1934,13 +1942,18 @@
     document.getElementById("btnGuideHelp").onclick = toggle;
     document.getElementById("btnFinishDraw").onclick = () => setGpsDrawMode(false);
     updateGpsNotices();
-    if (forced && state.filters.overlay_minimap_gps_enabled) {
+    window.atlasShowGpsGuide = () => {
+      window.atlasGpsGuideRequested = false;
+      if (!state.filters.overlay_minimap_gps_enabled) return;
+      state.guideOpen = true;
+      updateGpsNotices();
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      document.getElementById("gpsPanel").scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "nearest" });
+      document.getElementById("gpsPanel").scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
       const draw = document.getElementById("btnGpsDrawSide");
       draw.classList.add("guide-highlight");
       setTimeout(() => draw.classList.remove("guide-highlight"), 2400);
-    }
+    };
+    if (forced || window.atlasGpsGuideRequested) window.atlasShowGpsGuide();
   }
 
   function renderGpsPanel() {
@@ -2383,7 +2396,7 @@
           refreshLive();
         }
         state.camZoom = 1.35;
-        state.camLeft = state.vision.player_npx - (window.innerWidth + 316) * 0.5 / state.camZoom;
+        state.camLeft = state.vision.player_npx - (window.innerWidth + document.getElementById("controlRail").getBoundingClientRect().right) * 0.5 / state.camZoom;
         state.camTop = state.vision.player_npy - window.innerHeight * 0.5 / state.camZoom;
         requestRender();
       } else {
@@ -2418,7 +2431,21 @@
       }
     });
 
-    setInterval(refreshLive, 650);
+    const panelVisible = () => window.atlasPanelVisible !== false && !document.hidden;
+    window.atlasSetPanelVisible = visible => {
+      window.atlasPanelVisible = visible;
+      if (panelVisible()) {
+        resizeCanvas();
+        refreshLive();
+      }
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (panelVisible()) refreshLive();
+    });
+    setInterval(() => {
+      if (panelVisible()) refreshLive();
+    }, 650);
+    window.atlasInitialized = true;
   }
 
   init();

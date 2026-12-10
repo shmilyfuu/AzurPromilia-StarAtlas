@@ -23,13 +23,30 @@ from PyQt5.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QScr
 import uvicorn
 
 from ap_map_overlay import app_meta
-from ap_map_overlay.control_hub_window import CORE, PANEL_INSET, PANEL_WIDTH, ControlHubWindow, TitleBar
+from ap_map_overlay.control_hub_window import ATLAS_TAB, CORE, PANEL_INSET, PANEL_WIDTH, ControlHubWindow, TitleBar
 from ap_map_overlay.database import FILTER_GROUPS, MapDatabase
 from ap_map_overlay.gps_router import GpsNavigator
 from ap_map_overlay.vision_engine import DesktopGameWindowCapture, VisionEngine
 from ap_map_overlay.web_server import create_web_app
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeAtlas(QWidget):
+    def __init__(self, origin, parent):
+        super().__init__(parent)
+        self.origin = origin
+        self.visible_in_panel = False
+        self.guides = 0
+
+    def set_panel_visible(self, visible):
+        self.visible_in_panel = visible
+
+    def show_gps_guide(self):
+        self.guides += 1
+
+    def focus_map(self):
+        pass
 
 
 class ReleaseHubTests(unittest.TestCase):
@@ -65,8 +82,11 @@ class ReleaseHubTests(unittest.TestCase):
         while not cls.server.started and cls.thread.is_alive() and time.monotonic() < deadline:
             time.sleep(.02)
         assert cls.server.started, "测试星图服务未就绪"
-        cls.hub = ControlHubWindow(cls.db, cls.engine, cls.gps, web_port=cls.port, tray_enabled=False)
+        cls.hub = ControlHubWindow(cls.db, cls.engine, cls.gps, web_port=cls.port,
+                                   tray_enabled=False, atlas_factory=FakeAtlas)
+        cls.hub.resize(940, 580)
         cls.hub.show()
+        cls.hub.set_atlas_ready()
         cls.app.processEvents()
         cls.addClassCleanup(cls.hub.close)
 
@@ -109,7 +129,7 @@ class ReleaseHubTests(unittest.TestCase):
         bar = self.hub.findChild(TitleBar)
         self.assertEqual(bar.height(), 30)
         self.assertFalse(bar.findChildren(QLabel))
-        self.assertEqual([b.text() for b in bar.findChildren(QPushButton)], ["−", "×"])
+        self.assertEqual([b.text() for b in bar.findChildren(QPushButton)], ["☰", "−", "□", "×"])
         self.assertEqual([w for w in self.hub.findChildren(QLabel) if w.text() == app_meta.APP_NAME],
                          [self.hub.sidebar.findChild(QLabel, "brand")])
         logo, = [w for w in self.hub.sidebar.findChildren(QLabel) if w.pixmap() is not None]
@@ -214,15 +234,28 @@ class ReleaseHubTests(unittest.TestCase):
     def test_web_drawing_guide_and_layout_at_both_window_sizes(self):
         self.hub.select_tab(1)
         page = self.hub.pages.currentWidget()
-        guide = next(b for b in page.findChildren(QPushButton) if b.text() == "网页精细画线 ↗")
+        guide = next(b for b in page.findChildren(QPushButton) if b.text() == "地图精细画线")
         title = next(w for w in page.findChildren(QLabel) if w.text() == "GPS 独立路线")
-        main = next(b for b in self.hub.sidebar.findChildren(QPushButton) if b.text() == "打开独立星图")
-        self.assertEqual(main.toolTip(), "在浏览器打开高清大地图，支持自由缩放、单选预设分段和精细画 GPS 路线（F9）")
+        main = self.hub.nav[ATLAS_TAB]
+        self.assertEqual(main.toolTip(), "打开互动地图（F9）")
+        atlas = self.hub._atlas
+        old_guides = atlas.guides
         with patch("ap_map_overlay.control_hub_window.QDesktopServices.openUrl") as open_url:
             self.press(guide)
+            self.assertEqual(self.hub.pages.currentIndex(), ATLAS_TAB)
+            self.assertEqual(atlas.guides, old_guides + 1)
+            self.assertTrue(atlas.visible_in_panel)
+            self.hub.select_tab(1)
+            self.assertFalse(atlas.visible_in_panel)
             self.press(main)
-            self.assertEqual([call.args[0].toString() for call in open_url.call_args_list],
-                             [f"http://127.0.0.1:{self.port}/?guide=gps", f"http://127.0.0.1:{self.port}/"])
+            self.assertIs(self.hub._atlas, atlas)
+            self.assertTrue(atlas.visible_in_panel)
+            open_url.assert_not_called()
+        self.hub.select_tab(1)
+        self.hub.atlas_requested.emit()
+        self.app.processEvents()
+        self.assertEqual(self.hub.pages.currentIndex(), ATLAS_TAB)
+        self.assertIs(self.hub._atlas, atlas)
         self.addCleanup(self.hub.resize, 940, 580)
         for width, height in ((940, 580), (860, 540)):
             self.hub.resize(width, height)
@@ -242,7 +275,7 @@ class ReleaseHubTests(unittest.TestCase):
                         self.assertLessEqual(w.mapTo(page, w.rect().topRight()).x(), PANEL_INSET + PANEL_WIDTH)
         self.hub.select_tab(2)
         help_text = "".join(w.text() for w in self.hub.pages.currentWidget().findChildren(QLabel))
-        for phrase in ("网页独立星图画线更清晰", "F9", "按类型筛选点位", "单选一条扫图分段", "箭头实时领航"):
+        for phrase in ("互动地图精细画线", "F9", "按类型筛选点位", "单选一条扫图分段", "箭头实时领航"):
             self.assertIn(phrase, help_text)
 
     def test_preset_api_bounds_and_single_stroke(self):

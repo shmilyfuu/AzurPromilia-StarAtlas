@@ -15,7 +15,6 @@ import sys
 import threading
 import time
 from typing import Any
-import webbrowser
 
 import numpy as np
 import win32con
@@ -566,11 +565,13 @@ class D3D11FrameLockedOverlay:
         gps: GpsNavigator | None = None,
         *,
         allow_capture: bool = False,
+        open_atlas=None,
     ) -> None:
         self.db = db
         self.engine = engine
         self.gps = gps if gps is not None else engine.gps
         self.web_port = web_port
+        self._open_atlas = open_atlas
         self.allow_capture = bool(allow_capture)
         self.interactive = False
         self.gps_draw_mode = False
@@ -719,7 +720,8 @@ class D3D11FrameLockedOverlay:
         self._ui_dirty = True
 
     def open_companion_web(self) -> None:
-        webbrowser.open(f"http://127.0.0.1:{self.web_port}/")
+        if self._open_atlas is not None:
+            self._open_atlas()
 
     # -------------------------------------------------------------------------
     # Native Win32 Window & Input Handling (Click-Through vs F8 Interactive)
@@ -1696,7 +1698,7 @@ class D3D11FrameLockedOverlay:
             if age >= 2.4:
                 return
             alpha = 1.0 if age < 1.5 else max(0.0, (2.4 - age) / 0.9)
-            hint = f"{OVERLAY_TITLE} · {snap.active_area_name}（F6 快捷画线 · F9 网页地图画线更清晰 · F8 筛选）"
+            hint = f"{OVERLAY_TITLE} · {snap.active_area_name}（F6 快捷画线 · F9 互动地图精细画线 · F8 筛选）"
             key = ("open_whisper", hint, round(ui_scale, 2))
             if key not in baker.atlas.entries:
                 font = QFont("Microsoft YaHei UI")

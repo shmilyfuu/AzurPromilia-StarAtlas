@@ -1,10 +1,13 @@
 """Native desktop controller for the shared map database, GPS navigator and visual overlay."""
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 from functools import partial
+import sys
 from queue import Empty, SimpleQueue
 
-from PyQt5.QtCore import QRectF, Qt, QTimer, QUrl
+from PyQt5.QtCore import QRectF, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (QColor, QDesktopServices, QIcon, QLinearGradient, QPainter,
                          QPainterPath, QPen, QPixmap)
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout,
@@ -28,7 +31,8 @@ CORE = (
 KEYS = (("M", "自动跟图"), ("F6", "大地图画 GPS 线"), ("R", "重跑本线"),
         ("N", "新开独立路线"), ("Tab", "切换路线"), ("F8", "鼠标点选 / 筛选"),
         ("Ctrl+Alt+Z", "撤销自动核销"))
-TABS = ("总控开关", "大地图图层", "操作与热键", "关于与数据源")
+TABS = ("总控开关", "大地图图层", "操作与热键", "关于与数据源", "互动地图")
+ATLAS_TAB = 4
 PANEL_INSET = 10
 PANEL_WIDTH = 430
 MINT = QColor("#4AF2C2")
@@ -116,6 +120,10 @@ class TitleBar(QWidget):
     def mouseReleaseEvent(self, event):
         self.drag = None
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.window().toggle_maximized()
+
 
 STYLE = """
 QWidget { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 13px; color: #edf4f6; }
@@ -156,17 +164,25 @@ QComboBox QAbstractItemView, QMenu {background:#1a2b34; color:#effafa; selection
 
 
 class ControlHubWindow(QWidget):
-    def __init__(self, db, engine, gps, *, web_port=18765, gpu_info=None, tray_enabled=True):
+    atlas_requested = pyqtSignal()
+
+    def __init__(self, db, engine, gps, *, web_port=18765, gpu_info=None, tray_enabled=True,
+                 atlas_factory=None):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint)
+        self._atlas_factory = atlas_factory
+        self._atlas_ready = False
+        self._atlas = None
+        self._guide_pending = False
+        self.atlas_requested.connect(self.open_atlas, Qt.QueuedConnection)
         self.db, self.engine, self.gps = db, engine, gps
         self.web_url = QUrl(f"http://127.0.0.1:{web_port}/")
         self.gpu_info = gpu_info or (lambda: {})
-        self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle(meta.APP_NAME)
         lumi = QPixmap(str(meta.STATIC_DIR / "assets" / "lumi_icon.png"))
         self.setWindowIcon(QIcon(lumi))
-        self.resize(940, 580)
         self.setMinimumSize(860, 540)
+        available = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1440, available.width()), min(900, available.height()))
         self.setStyleSheet(STYLE)
         self.background = QPixmap(str(meta.STATIC_DIR / "assets" / "sifria_bg.jpg"))
         self.switches, self.groups, self.counts = {}, {}, {}
@@ -180,12 +196,19 @@ class ControlHubWindow(QWidget):
         self.startup_check = QTimer(self, singleShot=True, interval=update_checker.STARTUP_DELAY_MS)
         self.startup_check.setTimerType(Qt.PreciseTimer)
         self.startup_check.timeout.connect(partial(self.check_update, automatic=True))
-        root = box(self, margins=(1, 1, 1, 1))
+        root = box(self, margins=(5, 5, 5, 5))
         bar = TitleBar()
         bar.setFixedHeight(30)
         top = box(bar, True, (14, 0, 6, 0), 8)
+        self.sidebar_toggle = button("☰", self.toggle_sidebar, "chrome")
+        self.sidebar_toggle.setAccessibleName("展开或收起导航")
+        self.sidebar_toggle.setToolTip("展开或收起导航")
+        self.sidebar_toggle.setFixedSize(34, 30)
+        top.addWidget(self.sidebar_toggle)
         top.addStretch()
-        for glyph, name, action in (("−", "最小化", self.showMinimized), ("×", "关闭", self.close)):
+        for glyph, name, action in (("−", "最小化", self.showMinimized),
+                                    ("□", "最大化或还原", self.toggle_maximized),
+                                    ("×", "关闭", self.close)):
             control = button(glyph, action, "chrome")
             control.setAccessibleName(name)
             control.setToolTip(name)
@@ -215,19 +238,18 @@ class ControlHubWindow(QWidget):
         side.addWidget(self.badge, 0, Qt.AlignLeft)
         side.addSpacing(13)
         self.pages = QStackedWidget()
-        for idx, (name, glyph) in enumerate(zip(TABS, ("☷", "◇", "⌘", "ⓘ"))):
+        self.nav = [None] * len(TABS)
+        glyphs = ("☷", "◇", "⌘", "ⓘ", "◇")
+        for idx in (ATLAS_TAB, 0, 1, 2, 3):
+            name, glyph = TABS[idx], glyphs[idx]
             nav = button(f"{glyph}    {name}", partial(self.select_tab, idx), "nav")
             nav.setAccessibleName(name)
             nav.setCheckable(True)
             nav.setFixedHeight(36)
-            self.nav.append(nav)
+            self.nav[idx] = nav
             side.addWidget(nav)
         side.addStretch()
-        side.addWidget(rule())
-        side.addSpacing(10)
-        open_atlas = button("打开独立星图", lambda: QDesktopServices.openUrl(self.web_url), "primary")
-        open_atlas.setToolTip("在浏览器打开高清大地图，支持自由缩放、单选预设分段和精细画 GPS 路线（F9）")
-        side.addWidget(open_atlas)
+        self.nav[ATLAS_TAB].setToolTip("打开互动地图（F9）")
         body.addWidget(sidebar)
         main = box()
         body.addLayout(main, 1)
@@ -243,7 +265,13 @@ class ControlHubWindow(QWidget):
         main.addWidget(footer)
         for build in (self.home_page, self.layer_page, self.help_page, self.about_page):
             self.pages.addWidget(build())
-        self.select_tab(0)
+        self.atlas_page = QWidget()
+        self.atlas_layout = box(self.atlas_page)
+        self.atlas_status = label("正在启动地图服务…", "quiet")
+        self.atlas_status.setAlignment(Qt.AlignCenter)
+        self.atlas_layout.addWidget(self.atlas_status, 1)
+        self.pages.addWidget(self.atlas_page)
+        self.select_tab(ATLAS_TAB)
         self.refresh()
         self.timer = QTimer(self, interval=250)
         self.timer.timeout.connect(self.refresh)
@@ -256,7 +284,7 @@ class ControlHubWindow(QWidget):
             self.tray.setToolTip(meta.APP_NAME)
             self.tray_menu = QMenu(self)
             self.tray_menu.addAction("显示主控台", self.restore)
-            self.tray_menu.addAction("打开独立星图", lambda: QDesktopServices.openUrl(self.web_url))
+            self.tray_menu.addAction("互动地图", self.open_atlas)
             self.tray_menu.addSeparator()
             self.tray_menu.addAction("导出诊断日志", self.export_logs)
             self.tray_menu.addAction("打开日志目录", self.open_logs)
@@ -275,20 +303,101 @@ class ControlHubWindow(QWidget):
             event.accept()
 
     def restore(self):
-        self.showNormal()
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.show()
         self.raise_()
         self.activateWindow()
+
+    def toggle_maximized(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def toggle_sidebar(self):
+        self.sidebar.setVisible(not self.sidebar.isVisible())
+
+    def nativeEvent(self, event_type, message):
+        if sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG" and not self.isMaximized():
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == 0x0084:  # WM_NCHITTEST
+                rect = wintypes.RECT()
+                if ctypes.windll.user32.GetWindowRect(msg.hWnd, ctypes.byref(rect)):
+                    x = ctypes.c_short(msg.lParam & 0xffff).value
+                    y = ctypes.c_short((msg.lParam >> 16) & 0xffff).value
+                    margin = max(5, round(5 * self.devicePixelRatioF()))
+                    left, right = x < rect.left + margin, x >= rect.right - margin
+                    top, bottom = y < rect.top + margin, y >= rect.bottom - margin
+                    hit = (13 if left else 14 if right else 12) if top else (
+                        (16 if left else 17 if right else 15) if bottom else (10 if left else 11 if right else 0))
+                    if hit:
+                        return True, hit
+        return super().nativeEvent(event_type, message)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_atlas_visibility()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._sync_atlas_visibility()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        self._sync_atlas_visibility()
+
+    def set_atlas_ready(self):
+        self._atlas_ready = True
+        if self.pages.currentIndex() == ATLAS_TAB:
+            self._ensure_atlas()
+
+    def set_atlas_error(self):
+        self.atlas_status.setText("地图服务启动失败，请重新启动应用。")
+
+    def _ensure_atlas(self):
+        if not self._atlas_ready or self._atlas is not None:
+            return
+        factory = self._atlas_factory
+        if factory is None:
+            from .embedded_atlas import EmbeddedAtlas
+            factory = EmbeddedAtlas
+        self._atlas = factory(self.web_url, self.atlas_page)
+        self.atlas_status.hide()
+        self.atlas_layout.addWidget(self._atlas, 1)
+        if self._guide_pending:
+            self._atlas.show_gps_guide()
+            self._guide_pending = False
+        self._sync_atlas_visibility()
+
+    def _sync_atlas_visibility(self):
+        if getattr(self, "_atlas", None) is not None:
+            self._atlas.set_panel_visible(self.isVisible() and not self.isMinimized()
+                                          and self.pages.currentIndex() == ATLAS_TAB)
+
+    def open_atlas(self, guide=False):
+        if guide:
+            self._guide_pending = True
+        self.select_tab(ATLAS_TAB)
+        self.restore()
+        if self._atlas is not None and self._guide_pending:
+            self._atlas.show_gps_guide()
+            self._guide_pending = False
+        if self._atlas is not None:
+            self._atlas.focus_map()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
         path = QPainterPath()
-        path.addRoundedRect(r, 12, 12)
+        path.addRect(r)
         p.setClipPath(path)
         p.fillRect(r, QColor("#18252e"))
         scene = QRectF(self.pages.rect())
         scene.moveTopLeft(self.pages.mapTo(self, self.pages.rect().topLeft()))
+        if self.pages.currentIndex() == ATLAS_TAB:
+            return
         art_left = scene.left() + PANEL_INSET + PANEL_WIDTH
         if not self.background.isNull():
             # The two figures occupy the right half of the original landscape.
@@ -317,6 +426,10 @@ class ControlHubWindow(QWidget):
         self.pages.setCurrentIndex(index)
         for i, nav in enumerate(self.nav):
             nav.setChecked(i == index)
+        if index == ATLAS_TAB:
+            self._ensure_atlas()
+        self._sync_atlas_visibility()
+        self.update()
 
     def panel(self):
         page = QWidget()
@@ -476,8 +589,7 @@ class ControlHubWindow(QWidget):
         self.route_select.setAccessibleName("切换 GPS 路线")
         self.route_select.activated[int].connect(self.switch_route)
         routes.addWidget(self.route_select, 1)
-        routes.addWidget(button("网页精细画线 ↗",
-                                lambda: QDesktopServices.openUrl(self.web_url.resolved(QUrl("?guide=gps")))))
+        routes.addWidget(button("地图精细画线", lambda: self.open_atlas(guide=True)))
         gps_col.addLayout(routes)
         actions = box(horizontal=True, spacing=8)
         self.restart = button("重跑本线", partial(self.route_action, self.gps.restart_route))
@@ -546,7 +658,7 @@ class ControlHubWindow(QWidget):
         col.addWidget(label(TABS[2], "title"))
         col.addSpacing(8)
         for title, body in (
-            ("推荐：网页独立星图画线更清晰", "按 F9 或点左下角「打开独立星图」，在高清大地图里自由缩放、按类型筛选点位。可单选一条扫图分段，也可点「画线」后左键连点。画完直接切回游戏，左上角小地图会用箭头实时领航。"),
+            ("互动地图精细画线", "按 F9 或选择「互动地图」，在高清大地图里自由缩放、按类型筛选点位。可单选一条扫图分段，也可点「画线」后左键连点。画完直接切回游戏，左上角小地图会用箭头实时领航。"),
             ("游戏大地图与快捷画线", "按 M 打开大地图，点位随缩放、拖动同步。按 F6 画线，左键加站，右键撤回。R 从第一站重跑，N 开新线，Tab 切线。关闭地图即可恢复操作。"),
             ("小地图核销与撤回", "解谜消失或挑战出现完成勾时按规则核销。宝箱和乌咪需在脚下停稳；星律需单独开启。Ctrl+Alt+Z 撤回最近一次自动核销，离开观测区前暂缓再次核销。"),
             ("桌面游戏设置", "推荐 16:9 无边框窗口或全屏窗口，并在 Windows 显示设置中选择所需刷新率。若游戏以管理员身份运行且 F6 / F8 无响应，可用相同权限启动领航台。"),
@@ -736,7 +848,7 @@ class ControlHubWindow(QWidget):
             self.heading.setText("游戏内悬浮层已暂停")
             self.signal.setText("重新开启总开关即可恢复跟随")
         elif info.get("error"):
-            self.signal.setText("显卡叠加层启动失败 · 可继续使用独立星图")
+            self.signal.setText("显卡叠加层启动失败 · 可继续使用互动地图")
             self.signal.setToolTip(str(info["error"]))
         elif locked:
             fps = info.get("fps", 0)

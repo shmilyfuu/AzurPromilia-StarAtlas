@@ -66,7 +66,7 @@ def bind_local(port):
         raise
 
 
-def register_hotkeys(app, overlay):
+def register_hotkeys(app, overlay, hub):
     from PyQt5.QtCore import QAbstractNativeEventFilter
     import win32con
     log = logging.getLogger("ap_map_overlay.hotkeys")
@@ -75,13 +75,14 @@ def register_hotkeys(app, overlay):
     u32.RegisterHotKey.restype = wintypes.BOOL
     u32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
     u32.UnregisterHotKey.restype = wintypes.BOOL
-    entries = (
+    entries = [("F9", 0, win32con.VK_F9, hub.atlas_requested.emit)]
+    if overlay is not None:
+        entries += [
         ("F6", 0, win32con.VK_F6, partial(overlay.request_set_gps_draw, None, source="wm_hotkey:F6")),
         ("F8", 0, win32con.VK_F8, partial(overlay.request_set_interactive, None, source="wm_hotkey:F8")),
         ("Alt+M", win32con.MOD_ALT, ord("M"), partial(overlay.request_set_interactive, None, source="wm_hotkey:Alt+M")),
         ("Ctrl+Alt+Z", win32con.MOD_ALT | win32con.MOD_CONTROL, ord("Z"), overlay.undo_last_auto),
-        ("F9", 0, win32con.VK_F9, overlay.open_companion_web),
-    )
+        ]
     handlers = {}
     registered_names = []
     failed_names = []
@@ -154,8 +155,10 @@ def main(argv=None):
     from ap_map_overlay.web_server import create_web_app
     qt = None
     if not args.no_gui:
-        from PyQt5.QtCore import Qt
+        from PyQt5.QtCore import Qt, QTimer
         from PyQt5.QtWidgets import QApplication, QMessageBox
+        from PyQt5 import QtWebEngineWidgets
+        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
         QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
@@ -196,7 +199,8 @@ def main(argv=None):
         if qt and not args.no_vision_loop:
             from ap_map_overlay.gpu_overlay_controller import D3D11FrameLockedOverlay
             overlay = D3D11FrameLockedOverlay(
-                db, engine, web_port=args.port, gps=gps, allow_capture=args.record_demo
+                db, engine, web_port=args.port, gps=gps, allow_capture=args.record_demo,
+                open_atlas=hub.atlas_requested.emit
             )
             if overlay.start():
                 ctrl.update(get_interactive=lambda: overlay.interactive, get_gps_draw=lambda: overlay.gps_draw_mode,
@@ -205,11 +209,12 @@ def main(argv=None):
                             gpu_vram_mb=lambda: overlay.gpu_vram_mb, gpu_present_ms=lambda: overlay.gpu_present_ms,
                             gpu_fps=lambda: overlay.gpu_fps_ema, wgc_info=lambda: overlay.wgc_info)
                 hub.gpu_info = lambda: {"fps": overlay.gpu_fps_ema}
-                hub.hotkeys = register_hotkeys(qt, overlay)
             else:
                 gpu_status["error"] = overlay.init_error
         elif not args.no_vision_loop:
             engine.start_background_loop()
+        if hub:
+            hub.hotkeys = register_hotkeys(qt, overlay if ctrl else None, hub)
         app = create_web_app(db, engine, gps=gps, overlay_ctrl=ctrl)
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning"))
         thread = None
@@ -220,6 +225,16 @@ def main(argv=None):
             if qt:
                 thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
                 thread.start()
+                readiness = QTimer(hub, interval=50)
+                def check_atlas_ready():
+                    if server.started:
+                        readiness.stop()
+                        hub.set_atlas_ready()
+                    elif not thread.is_alive():
+                        readiness.stop()
+                        hub.set_atlas_error()
+                readiness.timeout.connect(check_atlas_ready)
+                readiness.start()
                 return qt.exec_()
             headless_check = schedule_headless_check(db)
             server.run(sockets=[listener])

@@ -1,0 +1,46 @@
+name: Embedded atlas Windows preview
+
+on:
+  push:
+    branches:
+      - feature/embedded-atlas
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+      AP_DISABLE_UPDATE_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pywin32 fastapi uvicorn pyinstaller pefile
+      - name: Validate sources and assets
+        run: |
+          python -m compileall -q ap_map_overlay run_overlay.py tests
+          node --check ap_map_overlay/static/app.js
+          python scripts/build_release.py --check
+      - name: Build portable preview
+        run: python scripts/build_release.py
+      - name: Check WebEngine runtime
+        shell: pwsh
+        run: |
+          $process = Get-ChildItem dist -Recurse -Filter QtWebEngineProcess.exe
+          if (-not $process) { throw 'QtWebEngineProcess.exe is missing' }
+          $resources = Get-ChildItem dist -Recurse -Filter qtwebengine_resources.pak
+          if (-not $resources) { throw 'Qt WebEngine resources are missing' }
+      - name: Upload portable preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: StarAtlas-embedded-preview
+          path: dist/
+          if-no-files-found: error
