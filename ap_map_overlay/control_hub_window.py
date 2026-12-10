@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from functools import partial
+import logging
 import sys
 from queue import Empty, SimpleQueue
 
@@ -362,7 +363,12 @@ class ControlHubWindow(QWidget):
         if factory is None:
             from .embedded_atlas import EmbeddedAtlas
             factory = EmbeddedAtlas
-        self._atlas = factory(self.web_url, self.atlas_page)
+        try:
+            self._atlas = factory(self.web_url, self.atlas_page)
+        except Exception:
+            logging.getLogger(__name__).exception("创建内嵌地图失败")
+            self.atlas_status.setText("地图引擎初始化失败，请检查 logs 目录。")
+            return
         self.atlas_status.hide()
         self.atlas_layout.addWidget(self._atlas, 1)
         if self._guide_pending:

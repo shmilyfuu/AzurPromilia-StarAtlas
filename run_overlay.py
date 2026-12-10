@@ -122,7 +122,10 @@ def main(argv=None):
     parser.add_argument("--no-vision-loop", action="store_true", help="仅使用离线地图")
     parser.add_argument("--open-browser", action="store_true", help="同时打开独立星图")
     parser.add_argument("--record-demo", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--atlas-smoke-test", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.atlas_smoke_test:
+        args.no_vision_loop = True
     if not args.no_gui:
         elevation_result = ensure_admin(argv)
         if elevation_result is not None:
@@ -157,13 +160,20 @@ def main(argv=None):
     if not args.no_gui:
         from PyQt5.QtCore import Qt, QTimer
         from PyQt5.QtWidgets import QApplication, QMessageBox
-        from PyQt5 import QtWebEngineWidgets
-        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
+        from ap_map_overlay.webengine_runtime import prepare
+        try:
+            prepare()
+        except Exception:
+            log.exception("WebEngine 运行库初始化失败")
+            session.pending.join()
+            ctypes.windll.user32.MessageBoxW(None, "地图引擎初始化失败，请检查 logs 目录。", APP_NAME, 0x10)
+            return 1
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
         QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
         qt = QApplication([sys.argv[0]])
         qt.setApplicationName(APP_NAME)
+        log.info("Qt 应用创建完成")
     listener = None
     last_error = None
     candidate_ports = [args.port] if explicit_port else list(range(args.port, args.port + 11))
@@ -215,6 +225,7 @@ def main(argv=None):
             engine.start_background_loop()
         if hub:
             hub.hotkeys = register_hotkeys(qt, overlay if ctrl else None, hub)
+        log.info("创建本地地图服务")
         app = create_web_app(db, engine, gps=gps, overlay_ctrl=ctrl)
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning"))
         thread = None
@@ -229,12 +240,29 @@ def main(argv=None):
                 def check_atlas_ready():
                     if server.started:
                         readiness.stop()
+                        log.info("本地地图服务就绪，初始化内嵌地图")
+                        session.pending.join()
                         hub.set_atlas_ready()
                     elif not thread.is_alive():
                         readiness.stop()
+                        log.error("本地地图服务线程异常结束")
                         hub.set_atlas_error()
                 readiness.timeout.connect(check_atlas_ready)
                 readiness.start()
+                if args.atlas_smoke_test:
+                    smoke = QTimer(hub, interval=500)
+                    def smoke_result(ok):
+                        if ok:
+                            log.info("ATLAS_SMOKE_OK")
+                            smoke.stop()
+                            qt.exit(0)
+                    def smoke_check():
+                        if hub._atlas is not None:
+                            hub._atlas.page.runJavaScript(
+                                "window.atlasInitialized === true && document.getElementById('mapCanvas').width > 0", smoke_result)
+                    smoke.timeout.connect(smoke_check)
+                    smoke.start()
+                    QTimer.singleShot(60000, lambda: qt.exit(2))
                 return qt.exec_()
             headless_check = schedule_headless_check(db)
             server.run(sockets=[listener])

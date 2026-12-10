@@ -38,6 +38,22 @@ jobs:
           if (-not $process) { throw 'QtWebEngineProcess.exe is missing' }
           $resources = Get-ChildItem dist -Recurse -Filter qtwebengine_resources.pak
           if (-not $resources) { throw 'Qt WebEngine resources are missing' }
+      - name: Launch packaged atlas and verify JavaScript
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist -Recurse -Filter "*.exe" | Where-Object { $_.Directory.Parent.Name -eq 'dist' } | Select-Object -First 1
+          if (-not $exe) { throw 'Application executable missing' }
+          $env:AP_LOG_DIR = Join-Path $env:RUNNER_TEMP 'atlas-smoke-logs'
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '--atlas-smoke-test' -PassThru
+          try {
+            if (-not $p.WaitForExit(90000)) { throw 'Atlas startup timed out' }
+            if ($p.ExitCode -ne 0) { throw "Atlas startup failed: $($p.ExitCode)" }
+            if (-not (Select-String -Path "$env:AP_LOG_DIR/xingtu_runtime.log" -Pattern 'ATLAS_SMOKE_OK' -Quiet)) { throw 'Map did not initialize' }
+          } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+            Get-ChildItem $env:AP_LOG_DIR -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name; Get-Content $_.FullName -Tail 80 }
+            Remove-Item (Join-Path $exe.Directory.FullName 'state') -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - name: Upload portable preview
         uses: actions/upload-artifact@v4
         with:

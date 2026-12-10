@@ -1,5 +1,6 @@
 """Embedded local atlas with restricted navigation and native route downloads."""
 from pathlib import Path
+import logging
 
 from PyQt5.QtCore import QUrl
 from PyQt5.QtGui import QColor
@@ -8,6 +9,16 @@ from PyQt5.QtWebEngineWidgets import QWebEnginePage, QWebEngineProfile, QWebEngi
 from PyQt5.QtWidgets import QApplication, QFileDialog, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .app_meta import state_dir
+from . import diagnostics
+
+log = logging.getLogger(__name__)
+
+
+def stage(message):
+    log.info(message)
+    session = diagnostics.current()
+    if session is not None:
+        session.pending.join()
 
 
 def same_origin(url, origin):
@@ -52,7 +63,8 @@ class EmbeddedAtlas(QWidget):
         self._panel_visible = False
         self._loaded = False
         self._guide_pending = False
-        self.profile = QWebEngineProfile.defaultProfile()
+        stage("WebEngine 创建独立地图配置")
+        self.profile = QWebEngineProfile("StarAtlas", self)
         storage = state_dir() / "webengine"
         storage.mkdir(parents=True, exist_ok=True)
         self.profile.setPersistentStoragePath(str(storage))
@@ -61,7 +73,9 @@ class EmbeddedAtlas(QWidget):
         self.interceptor = LocalRequests(self.origin, self.profile)
         self.profile.setUrlRequestInterceptor(self.interceptor)
         self.profile.downloadRequested.connect(self._download)
+        stage("WebEngine 创建地图视图")
         self.view = QWebEngineView(self)
+        stage("WebEngine 创建地图页面")
         self.page = AtlasPage(self.profile, self.origin, self.view)
         self.page.setBackgroundColor(QColor("#18252e"))
         self.view.setPage(self.page)
@@ -88,6 +102,7 @@ class EmbeddedAtlas(QWidget):
         layout.addWidget(self.status)
         layout.addWidget(self.retry)
         layout.addWidget(self.view, 1)
+        stage("WebEngine 加载本地地图")
         self.view.load(self.origin)
 
     def _reload(self):
@@ -101,6 +116,7 @@ class EmbeddedAtlas(QWidget):
         self.view.show()
 
     def _load_finished(self, ok):
+        log.info("WebEngine 页面加载结果：%s", ok)
         self._loaded = bool(ok)
         if not ok:
             self._show_error("互动地图加载失败。")
@@ -112,6 +128,7 @@ class EmbeddedAtlas(QWidget):
             self.show_gps_guide()
 
     def _renderer_stopped(self, status, exit_code):
+        log.error("WebEngine 渲染进程退出 status=%s exit_code=%s", status, exit_code)
         self._loaded = False
         self._show_error("地图渲染进程已退出。")
 
