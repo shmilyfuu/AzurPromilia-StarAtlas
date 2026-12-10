@@ -7,6 +7,7 @@ from ctypes import wintypes
 from functools import partial
 import logging
 import os
+from pathlib import Path
 import socket
 import subprocess
 import sys
@@ -130,6 +131,9 @@ def main(argv=None):
         elevation_result = ensure_admin(argv)
         if elevation_result is not None:
             return elevation_result
+    if not args.no_gui and getattr(sys, "frozen", False) and not str(Path(sys.executable).resolve().parent).isascii():
+        ctypes.windll.user32.MessageBoxW(None, "请将完整 StarAtlas 文件夹移动至纯英文路径下，例如 D:\\StarAtlas，再启动领航台。", APP_NAME, 0x30)
+        return 1
     session = diagnostics.initialize(debug=args.debug, gui=not args.no_gui)
     log = logging.getLogger("ap_map_overlay.startup")
     explicit_port = args.port is not None

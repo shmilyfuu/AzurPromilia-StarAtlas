@@ -38,9 +38,11 @@ def prepare():
         locales = qt_root / "translations" / "qtwebengine_locales"
         if not process or not (resources / "qtwebengine_resources.pak").is_file() or not locales.is_dir():
             raise RuntimeError("内嵌地图运行库或资源缺失，请完整解压测试包。")
+        qt_data = Path(QLibraryInfo.location(QLibraryInfo.DataPath))
+        qt_translations = Path(QLibraryInfo.location(QLibraryInfo.TranslationsPath))
+        if not (qt_data / "resources" / "qtwebengine_resources.pak").is_file() or not (qt_translations / "qtwebengine_locales").is_dir():
+            raise RuntimeError("Qt WebEngine 资源路径解析失败，请将完整程序目录放在纯英文路径下。")
         os.environ["QTWEBENGINEPROCESS_PATH"] = str(process)
-        os.environ["QTWEBENGINE_RESOURCES_PATH"] = str(resources)
-        os.environ["QTWEBENGINE_LOCALES_PATH"] = str(locales)
         log.info("WebEngine 便携运行库、资源和语言目录已确认")
     log.info("WebEngine 初始化：软件 OpenGL / Canvas 2D")
     from PyQt5 import QtWebEngine

@@ -23,6 +23,7 @@ RAW = Path("raw_apbm")
 ICONS = RAW / "maps/poi/icons"
 STATIC = Path("ap_map_overlay/static")
 README = "README_发布说明.txt"
+RELEASE_DIRECTORY = "StarAtlas"
 POI_COUNT = 12943
 PRIVATE_DIRS = {"ops_cloudflare", "state", "logs", "design_reference"}
 PRIVATE_MARKERS = ("ops_cloudflare", "admin_key", "private_token_")
@@ -170,7 +171,7 @@ def main():
     parser.add_argument("--replace", action="store_true", help="校验新包后替换旧的纯发布目录")
     args = parser.parse_args()
     files = manifest()
-    dest = ROOT / "dist" / APP_NAME
+    dest = ROOT / "dist" / RELEASE_DIRECTORY
     if args.check and dest.exists():
         verify_isolation(dest)
     print(json.dumps({"app": APP_NAME, "version": APP_VERSION, "resource_count": len(files),
