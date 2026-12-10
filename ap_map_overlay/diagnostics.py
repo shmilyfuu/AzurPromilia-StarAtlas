@@ -27,7 +27,7 @@ from . import app_meta
 
 RUNTIME = "xingtu_runtime.log"
 OPTIONS = ("overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_gps_enabled",
-           "show_routes", "hide_done", "auto_verify_kibo_puzzle", "auto_verify_chest_wumi",
+           "overlay_bigmap_routes_enabled", "overlay_minimap_routes_enabled", "hide_done", "auto_verify_kibo_puzzle", "auto_verify_chest_wumi",
            "auto_verify_astraxiom", "debug_verbose_log", "debug_attach_crops")
 logger = logging.getLogger("ap_map_overlay")
 logger.addHandler(logging.NullHandler())

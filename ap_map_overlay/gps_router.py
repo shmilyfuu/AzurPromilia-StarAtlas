@@ -304,7 +304,7 @@ def compute_preset_minimap_segments(
     if (area_id not in db.areas or vw <= 0 or vh <= 0
             or not all(math.isfinite(v) for v in (vw, vh, player_wx, player_wz))):
         return []
-    routes = db.get_visible_routes(area_id)
+    routes = db.get_visible_routes(area_id, minimap=True)
     if not routes:
         return []
     cx, cy, radius, px, py, scale = _minimap_geometry(

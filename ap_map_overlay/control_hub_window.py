@@ -16,12 +16,13 @@ from .database import FILTER_GROUPS, RAW_APBM_DIR
 
 CORE = (
     ("overlay_bigmap_enabled", "大地图点位实时投影"),
-    ("overlay_minimap_gps_enabled", "小地图 GPS 实时领航"),
+    ("overlay_bigmap_routes_enabled", "大地图路线"),
+    ("overlay_minimap_routes_enabled", "小地图路线"),
+    ("overlay_minimap_gps_enabled", "GPS 领航"),
     ("auto_verify_kibo_puzzle", "奇波解谜 / 挑战自动核销"),
     ("auto_verify_chest_wumi", "脚下停步核销宝箱 / 乌咪"),
     ("auto_verify_astraxiom", "路过无反应自动核销星律"),
     ("hide_done", "隐藏已完成点位"),
-    ("show_routes", "常驻路线（大小地图）"),
 )
 KEYS = (("M", "自动跟图"), ("F6", "大地图画 GPS 线"), ("R", "重跑本线"),
         ("N", "新开独立路线"), ("Tab", "切换路线"), ("F8", "鼠标点选 / 筛选"),
@@ -350,21 +351,22 @@ class ControlHubWindow(QWidget):
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(7)
+        grid.setVerticalSpacing(5)
         grid.setColumnMinimumWidth(0, 214)
         grid.setColumnStretch(2, 1)
         grid.addWidget(label("核心功能开关", "section"), 0, 0)
-        grid.addWidget(rule(True), 0, 1, 8, 1)
+        grid.addWidget(rule(True), 0, 1, max(len(CORE), len(KEYS)) + 1, 1)
         grid.addWidget(label("快捷操作速查", "section"), 0, 2)
-        for i, ((key, title), (hotkey, hint)) in enumerate(zip(CORE, KEYS), 1):
+        for i, (key, title) in enumerate(CORE, 1):
             frame = QFrame()
             frame.setObjectName("row")
-            frame.setFixedHeight(36)
+            frame.setFixedHeight(32)
             line = box(frame, True, (8, 0, 8, 0), 5)
             line.addWidget(label(title))
             line.addStretch()
             line.addWidget(self.make_switch(key, title))
             grid.addWidget(frame, i, 0)
+        for i, (hotkey, hint) in enumerate(KEYS, 1):
             keys = box(horizontal=True, spacing=6)
             keys.addWidget(label(hotkey, "cap"), 0, Qt.AlignVCenter)
             keys.addWidget(label(hint))
@@ -445,6 +447,8 @@ class ControlHubWindow(QWidget):
         col.addLayout(progress)
         col.addSpacing(3)
         col.addWidget(rule())
+        self.gps_controls = QWidget()
+        gps_col = box(self.gps_controls, spacing=6)
         routes = box(horizontal=True, spacing=10)
         routes.addWidget(label("GPS 独立路线", "section"))
         self.route_select = QComboBox()
@@ -454,13 +458,14 @@ class ControlHubWindow(QWidget):
         routes.addWidget(self.route_select, 1)
         routes.addWidget(button("网页精细画线 ↗",
                                 lambda: QDesktopServices.openUrl(self.web_url.resolved(QUrl("?guide=gps")))))
-        col.addLayout(routes)
+        gps_col.addLayout(routes)
         actions = box(horizontal=True, spacing=8)
         self.restart = button("重跑本线", partial(self.route_action, self.gps.restart_route))
         self.delete = button("删除本线", self.confirm_delete)
         for btn in (self.restart, button("新开独立线", partial(self.route_action, self.gps.start_new_route)), self.delete):
             actions.addWidget(btn)
-        col.addLayout(actions)
+        gps_col.addLayout(actions)
+        col.addWidget(self.gps_controls)
         col.addStretch()
         return page
 
@@ -669,6 +674,7 @@ class ControlHubWindow(QWidget):
                 filters["debug_verbose_log"] = session.verbose
             for key, toggle in self.switches.items():
                 toggle.setChecked(filters[key])
+            self.gps_controls.setVisible(filters["overlay_minimap_gps_enabled"])
             if not self.db.auto_check_update:
                 self.startup_check.stop()
                 self.update_results = SimpleQueue()

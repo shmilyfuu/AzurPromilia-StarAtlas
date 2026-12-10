@@ -23,7 +23,8 @@ class FilterUpdateReq(BaseModel):
     overlay_bigmap_enabled: bool | None = None
     overlay_minimap_gps_enabled: bool | None = None
     active_groups: list[str] | None = None
-    show_routes: bool | None = None
+    overlay_bigmap_routes_enabled: bool | None = None
+    overlay_minimap_routes_enabled: bool | None = None
     visible_route_ids: list[str] | None = None
     hide_done: bool | None = None
     auto_verify_kibo_puzzle: bool | None = None

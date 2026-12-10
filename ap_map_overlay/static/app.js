@@ -15,7 +15,8 @@
     viewMode: new URLSearchParams(window.location.search).get("mode") === "overlay" ? "overlay" : "atlas",
     filters: {
       active_groups: [],
-      show_routes: false,
+      overlay_bigmap_routes_enabled: false,
+      overlay_minimap_routes_enabled: false,
       visible_route_ids: [],
       hide_done: false,
       auto_verify_kibo_puzzle: true,
@@ -347,7 +348,10 @@
     }
 
     // 3. Equidistant arc-length routes
-    if (!state.previewRoute && state.filters.show_routes && area.routes) {
+    const showPresetRoutes = state.viewMode === "atlas"
+      ? state.filters.overlay_bigmap_routes_enabled || state.filters.overlay_minimap_routes_enabled
+      : state.filters.overlay_enabled && state.filters.overlay_bigmap_routes_enabled;
+    if (area.routes && showPresetRoutes) {
       const arrowStep = 76;
       for (const rt of area.routes) {
         if (!state.filters.visible_route_ids.includes(rt.id)) continue;
@@ -614,7 +618,7 @@
 
     // 6. Active GPS Multi-Checkpoint Route & Numbered Beacons
     if (
-      !state.previewRoute && state.gps &&
+      state.filters.overlay_minimap_gps_enabled && !state.previewRoute && state.gps &&
       state.gps.area_id === area.area_id &&
       Array.isArray(state.gps.waypoints) &&
       state.gps.waypoints.length > 0
@@ -730,7 +734,7 @@
       }
     }
 
-    if (state.previewRoute) drawPresetPreview();
+    if (state.filters.overlay_minimap_gps_enabled && state.previewRoute) drawPresetPreview();
 
     if (state.viewMode === "overlay") {
       ctx.save();
@@ -761,7 +765,7 @@
   // ---------------------------------------------------------------------------
   function hitTestGpsWaypoint(sx, sy) {
     if (
-      state.previewRoute || !state.gps ||
+      !state.filters.overlay_minimap_gps_enabled || state.previewRoute || !state.gps ||
       state.gps.area_id !== state.currentAreaId ||
       !Array.isArray(state.gps.waypoints)
     ) {
@@ -955,6 +959,8 @@
         body: JSON.stringify(patch),
       });
       if (!response.ok) throw new Error("save");
+      const data = await response.json();
+      if (data.filters) state.filters = data.filters;
     } catch {
       showToast({ title: "设置保存失败", detail: "请检查本地服务和存档目录的写入权限" });
     }
@@ -978,7 +984,7 @@
   }
 
   function setGpsDrawMode(on) {
-    state.gpsDrawMode = Boolean(on);
+    state.gpsDrawMode = Boolean(on && state.filters.overlay_minimap_gps_enabled);
     canvas.classList.toggle("gps-drawing", state.gpsDrawMode);
     canvas.style.cursor = state.gpsDrawMode ? "crosshair" : "grab";
     const btnTop = document.getElementById("btnGpsDrawTop");
@@ -1100,15 +1106,32 @@
     }
   }
 
+  let pendingRouteSelection = Promise.resolve();
+  function updatePersistentSelection(change) {
+    pendingRouteSelection = pendingRouteSelection.then(async () => {
+      const ids = new Set(state.filters.visible_route_ids || []);
+      change(ids);
+      await pushFilterPatch({ visible_route_ids: [...ids] });
+    });
+    return pendingRouteSelection;
+  }
+
   function renderPersistentRoutes() {
     const container = document.getElementById("persistentRoutes");
+    const dropdown = document.getElementById("persistentRouteDropdown");
+    const summary = document.getElementById("persistentRouteSummary");
+    const tags = document.getElementById("persistentRouteTags");
     const routes = state.areaMap[state.currentAreaId]?.routes || [];
     const selected = new Set(state.filters.visible_route_ids || []);
     const key = JSON.stringify([state.currentAreaId, routes.map(rt => [rt.id, selected.has(rt.id)])]);
     if (container.dataset.key === key) return;
     container.dataset.key = key;
     container.replaceChildren();
-    container.hidden = routes.length === 0;
+    tags.replaceChildren();
+    dropdown.hidden = routes.length === 0;
+    const selectedRoutes = routes.filter(rt => selected.has(rt.id));
+    summary.textContent = selectedRoutes.length ? `已选择 ${selectedRoutes.length} 套路线` : "选择常驻路线";
+    summary.title = selectedRoutes.map(rt => rt.name).join("、");
     for (const rt of routes) {
       const row = document.createElement("label");
       row.className = "switch-row";
@@ -1117,22 +1140,39 @@
       const check = document.createElement("input");
       check.type = "checkbox";
       check.checked = selected.has(rt.id);
-      check.onchange = async () => {
-        container.disabled = true;
-        const ids = new Set(state.filters.visible_route_ids || []);
-        if (check.checked) ids.add(rt.id);
-        else ids.delete(rt.id);
-        try {
-          await pushFilterPatch({ visible_route_ids: [...ids], ...(check.checked ? { show_routes: true } : {}) });
-        } finally {
-          container.disabled = false;
-          container.dataset.key = "";
-          renderPersistentRoutes();
-        }
+      check.onchange = () => {
+        const checked = check.checked;
+        updatePersistentSelection(ids => checked ? ids.add(rt.id) : ids.delete(rt.id));
       };
       row.append(caption, check);
       container.appendChild(row);
     }
+    for (const rt of selectedRoutes) {
+      const tag = document.createElement("button");
+      tag.type = "button";
+      tag.className = "route-tag";
+      tag.textContent = (rt.name || "推荐探索线") + " ×";
+      tag.title = "取消显示：" + (rt.name || "推荐探索线");
+      tag.onclick = () => updatePersistentSelection(ids => ids.delete(rt.id));
+      tags.appendChild(tag);
+    }
+  }
+
+  function syncProjectionControls() {
+    for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_bigmap_routes_enabled",
+                       "overlay_minimap_routes_enabled", "overlay_minimap_gps_enabled"]) {
+      document.getElementById(key).checked = Boolean(state.filters[key]);
+    }
+    const gpsOn = Boolean(state.filters.overlay_minimap_gps_enabled);
+    document.getElementById("gpsControls").hidden = !gpsOn;
+    document.getElementById("btnGpsDrawTop").hidden = !gpsOn;
+    if (!gpsOn) {
+      if (state.gpsDrawMode) setGpsDrawMode(false);
+      if (state.previewRoute) closePresetSegments();
+      state.guideOpen = false;
+      updateGpsNotices();
+    }
+    renderPersistentRoutes();
   }
 
   function populateGpsPresetRoutes() {
@@ -1190,6 +1230,7 @@
   }
 
   function choosePreset(value) {
+    if (!state.filters.overlay_minimap_gps_enabled) return;
     closePresetSegments();
     if (value === "") return;
     const routeIndex = Number(value);
@@ -1231,7 +1272,7 @@
 
   function updateGpsNotices() {
     document.getElementById("gpsDrawStatus").hidden = !state.gpsDrawMode;
-    document.getElementById("gpsGuideBanner").hidden = !state.guideOpen;
+    document.getElementById("gpsGuideBanner").hidden = !state.guideOpen || !state.filters.overlay_minimap_gps_enabled;
     document.getElementById("btnGuideHelp").setAttribute("aria-expanded", String(state.guideOpen));
   }
 
@@ -1240,7 +1281,7 @@
     const key = "gpsGuideDismissed";
     let dismissed = false;
     try { dismissed = localStorage.getItem(key) === "1"; } catch { /* Storage can be unavailable. */ }
-    state.guideOpen = forced || !dismissed;
+    state.guideOpen = Boolean(state.filters.overlay_minimap_gps_enabled) && (forced || !dismissed);
     const toggle = () => {
       state.guideOpen = !state.guideOpen;
       if (!state.guideOpen) {
@@ -1252,7 +1293,7 @@
     document.getElementById("btnGuideHelp").onclick = toggle;
     document.getElementById("btnFinishDraw").onclick = () => setGpsDrawMode(false);
     updateGpsNotices();
-    if (forced) {
+    if (forced && state.filters.overlay_minimap_gps_enabled) {
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       document.getElementById("gpsPanel").scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "nearest" });
       const draw = document.getElementById("btnGpsDrawSide");
@@ -1498,11 +1539,7 @@
         state.loadedAreaId = data.area_id;
         state.knownVersion = data.state_version;
 
-        for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_gps_enabled"]) {
-          document.getElementById(key).checked = Boolean(state.filters[key]);
-        }
-        document.getElementById("chkRoutes").checked = state.filters.show_routes;
-        renderPersistentRoutes();
+        syncProjectionControls();
         document.getElementById("chkHideDone").checked = state.filters.hide_done;
         document.getElementById("chkAutoPuzzle").checked = state.filters.auto_verify_kibo_puzzle;
         const chkCW = document.getElementById("chkAutoChestWumi");
@@ -1615,10 +1652,18 @@
       pushFilterPatch({ active_groups: [] });
     };
 
-    for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_gps_enabled"]) {
+    for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_bigmap_routes_enabled",
+                       "overlay_minimap_routes_enabled", "overlay_minimap_gps_enabled"]) {
       document.getElementById(key).onchange = (event) => pushFilterPatch({ [key]: event.target.checked });
     }
-    document.getElementById("chkRoutes").onchange = (e) => pushFilterPatch({ show_routes: e.target.checked });
+    document.getElementById("btnSelectRoutes").onclick = () => {
+      const routes = state.areaMap[state.currentAreaId]?.routes || [];
+      updatePersistentSelection(ids => routes.forEach(rt => ids.add(rt.id)));
+    };
+    document.getElementById("btnClearRoutes").onclick = () => {
+      const routes = state.areaMap[state.currentAreaId]?.routes || [];
+      updatePersistentSelection(ids => routes.forEach(rt => ids.delete(rt.id)));
+    };
     document.getElementById("chkHideDone").onchange = (e) => pushFilterPatch({ hide_done: e.target.checked });
     document.getElementById("chkAutoPuzzle").onchange = (e) => pushFilterPatch({ auto_verify_kibo_puzzle: e.target.checked });
     const chkCWInit = document.getElementById("chkAutoChestWumi");

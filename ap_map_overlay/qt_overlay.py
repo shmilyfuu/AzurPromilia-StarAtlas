@@ -760,7 +760,7 @@ class MoonlightTransparentOverlay(QWidget):
                         groups.add(payload)
                     self.db.update_filters(active_groups=sorted(groups))
                 elif kind == "routes":
-                    self.db.update_filters(show_routes=not self.db.show_routes)
+                    self.db.update_filters(overlay_bigmap_routes_enabled=not self.db.overlay_bigmap_routes_enabled)
                 elif kind == "hide_done":
                     self.db.update_filters(hide_done=not self.db.hide_done)
                 elif kind == "undo":
@@ -797,7 +797,7 @@ class MoonlightTransparentOverlay(QWidget):
     def paintEvent(self, _: Any) -> None:
         snap = self.engine.get_snapshot()
         self._in_big_map = (snap.mode == "big_map" and snap.big_map_view is not None)
-        if not snap.window_found:
+        if not snap.window_found or not self.db.overlay_enabled:
             return
 
         p = QPainter(self)
@@ -815,7 +815,7 @@ class MoonlightTransparentOverlay(QWidget):
             self._paint_big_map_layer(p, snap, w, h, ui_scale)
             self._paint_top_capsule_bar(p, snap, w, ui_scale)
         elif snap.mode == "overworld":
-            if self.db.overlay_enabled and self.db.show_routes and snap.player_known:
+            if self.db.overlay_enabled and self.db.overlay_minimap_routes_enabled and snap.player_known:
                 mm_u = snap.minimap_ui_scale if snap.minimap_ui_scale > 0 else min(w / 1920.0, h / 1080.0)
                 mm_px_nat = (snap.mm_1080_px_per_native * mm_u) if snap.mm_1080_px_per_native > 0 else None
                 mm_ctr = (snap.minimap_cx, snap.minimap_cy) if (snap.minimap_cx > 0 and snap.minimap_cy > 0) else None
@@ -987,6 +987,10 @@ class MoonlightTransparentOverlay(QWidget):
                                 QPointF(mx - sz * 0.8 * ca - sz * 0.72 * sa, my - sz * 0.8 * sa + sz * 0.72 * ca),
                             ])
                             p.drawPolygon(tri)
+
+        if not self.db.overlay_bigmap_enabled:
+            p.restore()
+            return
 
         # 2. Vectorized viewport culling + Scale-Aware Pan-Plan Cache (moat active ONLY during pure pan -> 0 zoom overhead!)
         hov_id = self._hovered_poi["id"] if self._hovered_poi is not None else None
@@ -1224,7 +1228,7 @@ class MoonlightTransparentOverlay(QWidget):
             meta = GROUP_META.get(gid)
             if meta:
                 items.append(("group", gid, meta["label"], gid in self.db.active_groups))
-        items.append(("routes", "routes", "路线", self.db.show_routes))
+        items.append(("routes", "routes", "大地图路线", self.db.overlay_bigmap_routes_enabled))
         items.append(("hide_done", "hide_done", "隐已拿", self.db.hide_done))
         items.append(("undo", "undo", "撤销核销", False))
         items.append(("web", "web", "星图台(F9)", False))

@@ -50,14 +50,8 @@
       <div class="filter-grid" id="filterGrid"></div>
 
       <div class="toggle-list">
-        <label class="switch-row"><span>点位投影总开关</span><input type="checkbox" id="overlay_enabled" /></label>
+        <label class="switch-row"><span>投影总开关</span><input type="checkbox" id="overlay_enabled" /></label>
         <label class="switch-row"><span>大地图点位实时投影</span><input type="checkbox" id="overlay_bigmap_enabled" /></label>
-        <label class="switch-row"><span>小地图 GPS 实时领航</span><input type="checkbox" id="overlay_minimap_gps_enabled" /></label>
-        <label class="switch-row">
-          <span>常驻路线（大小地图）</span>
-          <input type="checkbox" id="chkRoutes" />
-        </label>
-        <fieldset id="persistentRoutes" aria-label="选择常驻路线" style="border:0; padding:0 0 0 12px; min-width:0;"></fieldset>
         <label class="switch-row">
           <span>隐藏已完成点位</span>
           <input type="checkbox" id="chkHideDone" />
@@ -76,9 +70,25 @@
         </label>
       </div>
 
-      <section class="gps-box" id="gpsPanel" aria-label="小地图 GPS 领航路线">
+      <section class="gps-box" id="persistentRoutePanel" aria-label="常驻路线">
+        <div class="section-head"><span>常驻路线</span></div>
+        <label class="switch-row"><span>大地图路线</span><input type="checkbox" id="overlay_bigmap_routes_enabled" /></label>
+        <label class="switch-row"><span>小地图路线</span><input type="checkbox" id="overlay_minimap_routes_enabled" /></label>
+        <details id="persistentRouteDropdown" class="route-dropdown">
+          <summary id="persistentRouteSummary" class="gps-preset-select">选择常驻路线</summary>
+          <div class="route-dropdown-menu">
+            <div class="section-head"><span>当前区域</span><div><button type="button" class="text-btn" id="btnSelectRoutes">全选</button><span> / </span><button type="button" class="text-btn" id="btnClearRoutes">清空</button></div></div>
+            <fieldset id="persistentRoutes" aria-label="选择常驻路线"></fieldset>
+          </div>
+        </details>
+        <div id="persistentRouteTags" class="route-tags"></div>
+      </section>
+
+      <section class="gps-box" id="gpsPanel" aria-label="GPS 领航">
+        <label class="switch-row gps-heading"><span>GPS 领航</span><input type="checkbox" id="overlay_minimap_gps_enabled" /></label>
+        <div id="gpsControls">
         <div class="section-head">
-          <span>小地图 GPS 领航</span>
+          <span>当前领航</span>
           <span id="gpsStatusText" class="gps-status-meta">未设路线</span>
         </div>
         <div class="gps-route-row">
@@ -105,6 +115,7 @@
         </div>
         <div class="gps-wp-list" id="gpsWaypointList">
           <div class="feed-empty">游戏内按 F6 或点上方「画线」，跑完点「重跑」或「＋新线」独立开线</div>
+        </div>
         </div>
       </section>
 

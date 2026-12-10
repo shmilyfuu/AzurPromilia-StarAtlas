@@ -606,6 +606,9 @@ class D3D11FrameLockedOverlay:
         self._prev_build_scale: float = 0.0
         self._zoom_labels_latched: bool = False
         self._ui_dirty: bool = True
+        self._minimap_preset_rows = 0
+        self._minimap_gps_rows = 0
+        self._route_projection_diag = None
 
         self._u32 = ctypes.WinDLL("user32", use_last_error=True)
         self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -663,7 +666,7 @@ class D3D11FrameLockedOverlay:
                 return self.interactive
             current = self.interactive if self._want_interactive is None else self._want_interactive
             target = (not current) if desired is None else bool(desired)
-            target = target and self.db.overlay_enabled and self.db.overlay_bigmap_enabled
+            target = target and self.db.overlay_enabled and self.db.bigmap_projection_enabled
             if desired is None:
                 self._hotkey_last_mono["interactive"] = now
             self._want_interactive = target
@@ -678,7 +681,7 @@ class D3D11FrameLockedOverlay:
                 return self.gps_draw_mode
             current = self.gps_draw_mode if self._want_gps_draw is None else self._want_gps_draw
             target = (not current) if desired is None else bool(desired)
-            target = target and self.db.overlay_enabled and self.db.overlay_bigmap_enabled
+            target = target and self.db.overlay_enabled and self.db.overlay_minimap_gps_enabled
             if desired is None:
                 self._hotkey_last_mono["gps_draw"] = now
             self._want_gps_draw = target
@@ -908,7 +911,7 @@ class D3D11FrameLockedOverlay:
         return old_id != new_id
 
     def _trigger_gps_restart(self) -> None:
-        if self.gps is not None and self.gps.restart_route():
+        if self.db.overlay_minimap_gps_enabled and self.gps is not None and self.gps.restart_route():
             gs = self.gps.get_snapshot()
             self.engine.push_toast(
                 f"已从 #1 起点重启 · {gs.route_name}",
@@ -918,7 +921,7 @@ class D3D11FrameLockedOverlay:
             self._ui_dirty = True
 
     def _trigger_gps_new_route(self) -> None:
-        if self.gps is not None:
+        if self.db.overlay_minimap_gps_enabled and self.gps is not None:
             gs = self.gps.start_new_route()
             self.engine.push_toast(
                 f"已新开独立路线 · {gs.route_name}",
@@ -928,7 +931,7 @@ class D3D11FrameLockedOverlay:
             self._ui_dirty = True
 
     def _trigger_gps_switch_route(self) -> None:
-        if self.gps is not None and self.gps.switch_route(1):
+        if self.db.overlay_minimap_gps_enabled and self.gps is not None and self.gps.switch_route(1):
             gs = self.gps.get_snapshot()
             st_txt = "已跑完·点重跑再出发" if gs.completed else f"第 {gs.active_idx + 1}/{len(gs.waypoints)} 站"
             self.engine.push_toast(
@@ -949,7 +952,7 @@ class D3D11FrameLockedOverlay:
                         groups.add(payload)
                     self.db.update_filters(active_groups=sorted(groups))
                 elif kind == "routes":
-                    self.db.update_filters(show_routes=not self.db.show_routes)
+                    self.db.update_filters(overlay_bigmap_routes_enabled=not self.db.overlay_bigmap_routes_enabled)
                 elif kind == "hide_done":
                     self.db.update_filters(hide_done=not self.db.hide_done)
                 elif kind == "undo":
@@ -1052,7 +1055,8 @@ class D3D11FrameLockedOverlay:
         self._rendered_pois.clear()
         self._gps_waypoint_hitboxes.clear()
         self._toolbar_hitboxes.clear()
-        if not self.db.overlay_enabled or (snap.mode == "big_map" and not self.db.overlay_bigmap_enabled):
+        self._minimap_preset_rows = self._minimap_gps_rows = 0
+        if not self.db.overlay_enabled or (snap.mode == "big_map" and not self.db.bigmap_projection_enabled):
             return None
 
         if snap.mode == "big_map" and snap.big_map_view is not None:
@@ -1145,195 +1149,201 @@ class D3D11FrameLockedOverlay:
                             acc_len += rem
                 rows.extend(arrow_rows)
 
-            # 2. Vectorized POI Culling + Scale-Aware Pan-Plan Cache + Subpixel GPU Instanced Atlas Sprites
-            hov_id = self._hovered_poi["id"] if (self.interactive and self._hovered_poi is not None) else None
-            is_scale_steady = self._prev_build_scale > 0.0 and (
-                abs(scale - self._prev_build_scale) / max(0.05, self._prev_build_scale) < 0.0025
-            )
-            self._prev_build_scale = scale
-            plan_moat_px = (240.0 * ui_scale) if is_scale_steady else pad_scr
-            plan_key = (aid, self.db.state_version, hov_id, round(ui_scale, 3), round(w), round(h), baker.atlas.epoch)
+            if self.db.overlay_bigmap_enabled:
+                # 2. Vectorized POI Culling + Scale-Aware Pan-Plan Cache + Subpixel GPU Instanced Atlas Sprites
+                hov_id = self._hovered_poi["id"] if (self.interactive and self._hovered_poi is not None) else None
+                is_scale_steady = self._prev_build_scale > 0.0 and (
+                    abs(scale - self._prev_build_scale) / max(0.05, self._prev_build_scale) < 0.0025
+                )
+                self._prev_build_scale = scale
+                plan_moat_px = (240.0 * ui_scale) if is_scale_steady else pad_scr
+                plan_key = (aid, self.db.state_version, hov_id, round(ui_scale, 3), round(w), round(h), baker.atlas.epoch)
 
-            cached_cls: list[tuple[float, float, float, float, int, int, float, float, float]] | None = None
-            cached_sng: list[tuple[float, float, float, float, int, int, float, float, float, float, float, dict[str, Any], tuple[float, float, float, float, int, int] | None, int]] | None = None
+                cached_cls: list[tuple[float, float, float, float, int, int, float, float, float]] | None = None
+                cached_sng: list[tuple[float, float, float, float, int, int, float, float, float, float, float, dict[str, Any], tuple[float, float, float, float, int, int] | None, int]] | None = None
 
-            if self._pan_plan_cache is not None:
-                pk, pl, pt_c, psc, pm, c_cls, c_sng = self._pan_plan_cache
-                if pk == plan_key and abs(scale - psc) / max(0.05, psc) < 0.0025:
-                    if abs(live_left - pl) * inv_scale <= (pm - pad_scr) and abs(live_top - pt_c) * inv_scale <= (pm - pad_scr):
-                        cached_cls = c_cls
-                        cached_sng = c_sng
+                if self._pan_plan_cache is not None:
+                    pk, pl, pt_c, psc, pm, c_cls, c_sng = self._pan_plan_cache
+                    if pk == plan_key and abs(scale - psc) / max(0.05, psc) < 0.0025:
+                        if abs(live_left - pl) * inv_scale <= (pm - pad_scr) and abs(live_top - pt_c) * inv_scale <= (pm - pad_scr):
+                            cached_cls = c_cls
+                            cached_sng = c_sng
 
-            if cached_cls is None or cached_sng is None:
-                _, pois, npx_arr, npy_arr = self.db.query_visible_pois_indexed(aid)
-                cached_cls = []
-                cached_sng = []
-                if len(pois) > 0:
-                    q_min_nx = live_left - plan_moat_px * scale
-                    q_max_nx = live_left + (w + plan_moat_px) * scale
-                    q_min_ny = live_top - plan_moat_px * scale
-                    q_max_ny = live_top + (h + plan_moat_px) * scale
-                    vis_mask = (npx_arr >= q_min_nx) & (npx_arr <= q_max_nx) & (npy_arr >= q_min_ny) & (npy_arr <= q_max_ny)
-                    vis_indices = np.flatnonzero(vis_mask)
+                if cached_cls is None or cached_sng is None:
+                    _, pois, npx_arr, npy_arr = self.db.query_visible_pois_indexed(aid)
+                    cached_cls = []
+                    cached_sng = []
+                    if len(pois) > 0:
+                        q_min_nx = live_left - plan_moat_px * scale
+                        q_max_nx = live_left + (w + plan_moat_px) * scale
+                        q_min_ny = live_top - plan_moat_px * scale
+                        q_max_ny = live_top + (h + plan_moat_px) * scale
+                        vis_mask = (npx_arr >= q_min_nx) & (npx_arr <= q_max_nx) & (npy_arr >= q_min_ny) & (npy_arr <= q_max_ny)
+                        vis_indices = np.flatnonzero(vis_mask)
 
-                    if len(vis_indices) > 0:
-                        base_r = max(6.8, min(14.6, 13.8 * (inv_scale ** 0.38))) * ui_scale
-                        base_r_int = max(7, int(round(base_r)))
-                        hov_r_int = base_r_int + max(2, int(round(2.5 * ui_scale)))
-                        font_px = max(10, round(11.5 * ui_scale))
-                        has_search = bool(self.db.search_query)
-                        if self._zoom_labels_latched:
-                            if inv_scale < 1.21:
-                                self._zoom_labels_latched = False
-                        elif inv_scale >= 1.29:
-                            self._zoom_labels_latched = True
-                        zoom_detail_labels = self._zoom_labels_latched
+                        if len(vis_indices) > 0:
+                            base_r = max(6.8, min(14.6, 13.8 * (inv_scale ** 0.38))) * ui_scale
+                            base_r_int = max(7, int(round(base_r)))
+                            hov_r_int = base_r_int + max(2, int(round(2.5 * ui_scale)))
+                            font_px = max(10, round(11.5 * ui_scale))
+                            has_search = bool(self.db.search_query)
+                            if self._zoom_labels_latched:
+                                if inv_scale < 1.21:
+                                    self._zoom_labels_latched = False
+                            elif inv_scale >= 1.29:
+                                self._zoom_labels_latched = True
+                            zoom_detail_labels = self._zoom_labels_latched
 
-                        vis_core_cnt = int(
-                            np.count_nonzero(
-                                (npx_arr[vis_indices] >= min_nx)
-                                & (npx_arr[vis_indices] <= max_nx)
-                                & (npy_arr[vis_indices] >= min_ny)
-                                & (npy_arr[vis_indices] <= max_ny)
-                            )
-                        )
-                        enable_lod_cluster = (inv_scale < 0.44 or vis_core_cnt > 340) and not has_search
-                        cluster_cell_native = (34.0 * ui_scale) * scale if enable_lod_cluster else 0.0
-
-                        singles_raw: list[tuple[int, dict[str, Any], float, float]] = []
-                        clusters: dict[tuple[str, int, int], list[tuple[float, float, dict[str, Any]]]] = {}
-
-                        for idx_raw in vis_indices:
-                            poi = pois[int(idx_raw)]
-                            nx = float(npx_arr[idx_raw])
-                            ny = float(npy_arr[idx_raw])
-                            is_priority = (
-                                poi["group_id"] == "boss"
-                                or poi["status"] == "verified_undone"
-                                or (hov_id is not None and poi["id"] == hov_id)
-                            )
-                            if enable_lod_cluster and not is_priority:
-                                gx = int(math.floor(nx / cluster_cell_native))
-                                gy = int(math.floor(ny / cluster_cell_native))
-                                clusters.setdefault((poi["group_id"], gx, gy), []).append((nx, ny, poi))
-                            else:
-                                rank = (
-                                    3
-                                    if (hov_id is not None and poi["id"] == hov_id)
-                                    else 2
-                                    if (poi["group_id"] == "boss" or poi["status"] == "verified_undone")
-                                    else 0
-                                    if poi["status"] == "done"
-                                    else 1
+                            vis_core_cnt = int(
+                                np.count_nonzero(
+                                    (npx_arr[vis_indices] >= min_nx)
+                                    & (npx_arr[vis_indices] <= max_nx)
+                                    & (npy_arr[vis_indices] >= min_ny)
+                                    & (npy_arr[vis_indices] <= max_ny)
                                 )
-                                singles_raw.append((rank, poi, nx, ny))
-
-                        for (gid, _, _), members in clusters.items():
-                            if len(members) == 1:
-                                nx, ny, poi = members[0]
-                                singles_raw.append((0 if poi["status"] == "done" else 1, poi, nx, ny))
-                            else:
-                                avg_nx = sum(m[0] for m in members) / len(members)
-                                avg_ny = sum(m[1] for m in members) / len(members)
-                                u0, v0, u1, v1, cw, ch, c_half = baker.get_cluster(gid, len(members), base_r_int)
-                                cached_cls.append((u0, v0, u1, v1, cw, ch, c_half, avg_nx, avg_ny))
-
-                        singles_raw.sort(key=lambda it: it[0])
-
-                        occupied_cells: set[tuple[int, int]] = set()
-                        cell_w, cell_h = max(20, round(28 * ui_scale)), max(14, round(18 * ui_scale))
-
-                        for _, poi, nx, ny in singles_raw:
-                            is_hov = (hov_id is not None) and (poi["id"] == hov_id)
-                            r_int = hov_r_int if is_hov else base_r_int
-                            hit_r = float(r_int) * (1.25 if poi["group_id"] == "boss" else 1.0)
-                            u0, v0, u1, v1, sw, sh, ax_off, ay_off = baker.get_marker(
-                                poi["icon"], poi["group_id"], poi["tier"], poi["status"], r_int, is_hov
                             )
-                            want_label = is_hov or (
-                                poi["status"] != "done"
-                                and (
-                                    has_search
-                                    or poi["group_id"] == "boss"
+                            enable_lod_cluster = (inv_scale < 0.44 or vis_core_cnt > 340) and not has_search
+                            cluster_cell_native = (34.0 * ui_scale) * scale if enable_lod_cluster else 0.0
+
+                            singles_raw: list[tuple[int, dict[str, Any], float, float]] = []
+                            clusters: dict[tuple[str, int, int], list[tuple[float, float, dict[str, Any]]]] = {}
+
+                            for idx_raw in vis_indices:
+                                poi = pois[int(idx_raw)]
+                                nx = float(npx_arr[idx_raw])
+                                ny = float(npy_arr[idx_raw])
+                                is_priority = (
+                                    poi["group_id"] == "boss"
                                     or poi["status"] == "verified_undone"
-                                    or (zoom_detail_labels and poi["group_id"] in ("kibo_puzzle", "challenge", "sidequest"))
+                                    or (hov_id is not None and poi["id"] == hov_id)
                                 )
-                            )
-                            lbl_entry: tuple[float, float, float, float, int, int] | None = None
-                            y_pad = 0
-                            if want_label:
-                                txt = f"{poi['name']} · {poi['subtitle']}" if (is_hov and poi["subtitle"]) else poi["name"]
-                                style_kind = "verified_undone" if poi["status"] == "verified_undone" else poi["tier"]
-                                cand_lbl = baker.get_label(txt, style_kind, font_px, pill_card=is_hov)
-                                lw, lh = cand_lbl[4], cand_lbl[5]
-                                y_pad = (int(round(r_int * 1.32)) + 3) if poi["group_id"] == "boss" else (r_int + 4)
-                                wx_scr = nx * inv_scale - lw * 0.5
-                                wy_scr = ny * inv_scale + y_pad
-                                c0, c1 = int(math.floor(wx_scr / cell_w)), int(math.floor((wx_scr + lw) / cell_w))
-                                r0, r1 = int(math.floor(wy_scr / cell_h)), int(math.floor((wy_scr + lh) / cell_h))
-                                can_place = is_hov or all(
-                                    (cx_i, ry_i) not in occupied_cells
-                                    for cx_i in range(c0, c1 + 1)
-                                    for ry_i in range(r0, r1 + 1)
+                                if enable_lod_cluster and not is_priority:
+                                    gx = int(math.floor(nx / cluster_cell_native))
+                                    gy = int(math.floor(ny / cluster_cell_native))
+                                    clusters.setdefault((poi["group_id"], gx, gy), []).append((nx, ny, poi))
+                                else:
+                                    rank = (
+                                        3
+                                        if (hov_id is not None and poi["id"] == hov_id)
+                                        else 2
+                                        if (poi["group_id"] == "boss" or poi["status"] == "verified_undone")
+                                        else 0
+                                        if poi["status"] == "done"
+                                        else 1
+                                    )
+                                    singles_raw.append((rank, poi, nx, ny))
+
+                            for (gid, _, _), members in clusters.items():
+                                if len(members) == 1:
+                                    nx, ny, poi = members[0]
+                                    singles_raw.append((0 if poi["status"] == "done" else 1, poi, nx, ny))
+                                else:
+                                    avg_nx = sum(m[0] for m in members) / len(members)
+                                    avg_ny = sum(m[1] for m in members) / len(members)
+                                    u0, v0, u1, v1, cw, ch, c_half = baker.get_cluster(gid, len(members), base_r_int)
+                                    cached_cls.append((u0, v0, u1, v1, cw, ch, c_half, avg_nx, avg_ny))
+
+                            singles_raw.sort(key=lambda it: it[0])
+
+                            occupied_cells: set[tuple[int, int]] = set()
+                            cell_w, cell_h = max(20, round(28 * ui_scale)), max(14, round(18 * ui_scale))
+
+                            for _, poi, nx, ny in singles_raw:
+                                is_hov = (hov_id is not None) and (poi["id"] == hov_id)
+                                r_int = hov_r_int if is_hov else base_r_int
+                                hit_r = float(r_int) * (1.25 if poi["group_id"] == "boss" else 1.0)
+                                u0, v0, u1, v1, sw, sh, ax_off, ay_off = baker.get_marker(
+                                    poi["icon"], poi["group_id"], poi["tier"], poi["status"], r_int, is_hov
                                 )
-                                if can_place:
-                                    for cx_i in range(c0, c1 + 1):
-                                        for ry_i in range(r0, r1 + 1):
-                                            occupied_cells.add((cx_i, ry_i))
-                                    lbl_entry = cand_lbl
+                                want_label = is_hov or (
+                                    poi["status"] != "done"
+                                    and (
+                                        has_search
+                                        or poi["group_id"] == "boss"
+                                        or poi["status"] == "verified_undone"
+                                        or (zoom_detail_labels and poi["group_id"] in ("kibo_puzzle", "challenge", "sidequest"))
+                                    )
+                                )
+                                lbl_entry: tuple[float, float, float, float, int, int] | None = None
+                                y_pad = 0
+                                if want_label:
+                                    txt = f"{poi['name']} · {poi['subtitle']}" if (is_hov and poi["subtitle"]) else poi["name"]
+                                    style_kind = "verified_undone" if poi["status"] == "verified_undone" else poi["tier"]
+                                    cand_lbl = baker.get_label(txt, style_kind, font_px, pill_card=is_hov)
+                                    lw, lh = cand_lbl[4], cand_lbl[5]
+                                    y_pad = (int(round(r_int * 1.32)) + 3) if poi["group_id"] == "boss" else (r_int + 4)
+                                    wx_scr = nx * inv_scale - lw * 0.5
+                                    wy_scr = ny * inv_scale + y_pad
+                                    c0, c1 = int(math.floor(wx_scr / cell_w)), int(math.floor((wx_scr + lw) / cell_w))
+                                    r0, r1 = int(math.floor(wy_scr / cell_h)), int(math.floor((wy_scr + lh) / cell_h))
+                                    can_place = is_hov or all(
+                                        (cx_i, ry_i) not in occupied_cells
+                                        for cx_i in range(c0, c1 + 1)
+                                        for ry_i in range(r0, r1 + 1)
+                                    )
+                                    if can_place:
+                                        for cx_i in range(c0, c1 + 1):
+                                            for ry_i in range(r0, r1 + 1):
+                                                occupied_cells.add((cx_i, ry_i))
+                                        lbl_entry = cand_lbl
 
-                            cached_sng.append((u0, v0, u1, v1, sw, sh, ax_off, ay_off, nx, ny, hit_r, poi, lbl_entry, y_pad))
+                                cached_sng.append((u0, v0, u1, v1, sw, sh, ax_off, ay_off, nx, ny, hit_r, poi, lbl_entry, y_pad))
 
-                self._pan_plan_cache = (plan_key, live_left, live_top, scale, plan_moat_px, cached_cls, cached_sng)
+                    self._pan_plan_cache = (plan_key, live_left, live_top, scale, plan_moat_px, cached_cls, cached_sng)
 
-            subpx = view.is_moving
-            rec_hits = self.interactive or self.gps_draw_mode
+                subpx = view.is_moving
+                rec_hits = self.interactive or self.gps_draw_mode
 
-            for u0, v0, u1, v1, cw, ch, c_half, avg_nx, avg_ny in cached_cls:
-                if min_nx <= avg_nx <= max_nx and min_ny <= avg_ny <= max_ny:
-                    sx = (avg_nx - live_left) * inv_scale
-                    sy = (avg_ny - live_top) * inv_scale
-                    dx = (sx - c_half) if subpx else round(sx - c_half)
-                    dy = (sy - c_half) if subpx else round(sy - c_half)
-                    rows.append([dx, dy, float(cw), float(ch), u0, v0, u1, v1, 1.0, right_limit, 0.0, 0.0])
+                for u0, v0, u1, v1, cw, ch, c_half, avg_nx, avg_ny in cached_cls:
+                    if min_nx <= avg_nx <= max_nx and min_ny <= avg_ny <= max_ny:
+                        sx = (avg_nx - live_left) * inv_scale
+                        sy = (avg_ny - live_top) * inv_scale
+                        dx = (sx - c_half) if subpx else round(sx - c_half)
+                        dy = (sy - c_half) if subpx else round(sy - c_half)
+                        rows.append([dx, dy, float(cw), float(ch), u0, v0, u1, v1, 1.0, right_limit, 0.0, 0.0])
 
-            for u0, v0, u1, v1, sw, sh, ax_off, ay_off, nx, ny, hit_r, poi, lbl_entry, y_pad in cached_sng:
-                if nx < min_nx or nx > max_nx or ny < min_ny or ny > max_ny:
-                    continue
-                sx = (nx - live_left) * inv_scale
-                if sx > right_limit + 24.0:
-                    continue
-                sy = (ny - live_top) * inv_scale
-                under_corner = self._is_under_corner_hud_chrome(sx, sy, w, h)
+                for u0, v0, u1, v1, sw, sh, ax_off, ay_off, nx, ny, hit_r, poi, lbl_entry, y_pad in cached_sng:
+                    if nx < min_nx or nx > max_nx or ny < min_ny or ny > max_ny:
+                        continue
+                    sx = (nx - live_left) * inv_scale
+                    if sx > right_limit + 24.0:
+                        continue
+                    sy = (ny - live_top) * inv_scale
+                    under_corner = self._is_under_corner_hud_chrome(sx, sy, w, h)
 
-                if rec_hits and not under_corner and 0.0 <= sx <= right_limit and 0.0 <= sy <= h:
-                    self._rendered_pois.append((sx, sy, hit_r, poi))
+                    if rec_hits and not under_corner and 0.0 <= sx <= right_limit and 0.0 <= sy <= h:
+                        self._rendered_pois.append((sx, sy, hit_r, poi))
 
-                dx = (sx - ax_off) if subpx else round(sx - ax_off)
-                dy = (sy - ay_off) if subpx else round(sy - ay_off)
-                op = 0.28 if under_corner else 1.0
-                rows.append([dx, dy, float(sw), float(sh), u0, v0, u1, v1, op, right_limit, 0.0, 0.0])
-                if under_corner or lbl_entry is None:
-                    continue
+                    dx = (sx - ax_off) if subpx else round(sx - ax_off)
+                    dy = (sy - ay_off) if subpx else round(sy - ay_off)
+                    op = 0.28 if under_corner else 1.0
+                    rows.append([dx, dy, float(sw), float(sh), u0, v0, u1, v1, op, right_limit, 0.0, 0.0])
+                    if under_corner or lbl_entry is None:
+                        continue
 
-                lu0, lv0, lu1, lv1, lw, lh = lbl_entry
-                lx = (sx - lw * 0.5) if subpx else round(sx - lw * 0.5)
-                ly = (sy + y_pad) if subpx else round(sy + y_pad)
-                rows.append([lx, ly, float(lw), float(lh), lu0, lv0, lu1, lv1, 1.0, right_limit, 0.0, 0.0])
+                    lu0, lv0, lu1, lv1, lw, lh = lbl_entry
+                    lx = (sx - lw * 0.5) if subpx else round(sx - lw * 0.5)
+                    ly = (sy + y_pad) if subpx else round(sy + y_pad)
+                    rows.append([lx, ly, float(lw), float(lh), lu0, lv0, lu1, lv1, 1.0, right_limit, 0.0, 0.0])
 
             # 2.5 Active GPS Multi-Checkpoint Path & Numbered Beacons on Big Map (shares exact live_left/live_top/inv_scale!)
-            self._append_bigmap_gps_instances(
-                baker, snap, view, live_left, live_top, inv_scale, w, h, ui_scale, right_limit, rows
-            )
+            if self.db.overlay_minimap_gps_enabled:
+                self._append_bigmap_gps_instances(
+                    baker, snap, view, live_left, live_top, inv_scale, w, h, ui_scale, right_limit, rows
+                )
 
             # 3. Top whisper open badge (auto-fades in 2.4s), F6 GPS Draw Bar, or F8 Interactive Filter Capsule
             self._append_top_capsule_instances(baker, snap, w, ui_scale, rows)
 
         elif snap.mode == "overworld":
-            if self.db.show_routes:
+            if self.db.overlay_minimap_routes_enabled:
+                before = len(rows)
                 self._append_overworld_minimap_preset_instances(snap, w, h, ui_scale, rows)
+                self._minimap_preset_rows = len(rows) - before
             if self.db.overlay_minimap_gps_enabled:
+                before = len(rows)
                 self._append_overworld_minimap_gps_instances(baker, snap, w, h, ui_scale, rows)
+                self._minimap_gps_rows = len(rows) - before
                 self._append_overworld_indicator(baker, snap, w, h, ui_scale, rows)
             if self.interactive:
                 self._append_top_capsule_instances(baker, snap, w, ui_scale, rows)
@@ -1460,6 +1470,21 @@ class D3D11FrameLockedOverlay:
                 lx = (sx - lw * 0.5) if subpx else round(sx - lw * 0.5)
                 ly = (sy - half_c - lh - 2.0) if subpx else round(sy - half_c - lh - 2.0)
                 rows.append([lx, ly, float(lw), float(lh), lu0, lv0, lu1, lv1, 0.95 if use_pill else 0.86, right_limit, 0.0, 0.0])
+
+    def _log_route_projection(self, snap: VisionSnapshot, present_hr: int) -> None:
+        state = (snap.mode, snap.active_area_id, snap.player_known,
+                 self.db.overlay_minimap_routes_enabled, self.db.overlay_minimap_gps_enabled,
+                 bool(self._minimap_preset_rows), bool(self._minimap_gps_rows))
+        if state != self._route_projection_diag:
+            self._route_projection_diag = state
+            log.debug("路线投影变化 frame=%s mode=%s area=%s player=%s confidence=%.3f "
+                      "minimap=(%.1f,%.1f,%.3f) native_scale=%.5f selected=%s "
+                      "preset_enabled=%s gps_enabled=%s preset_instances=%d gps_instances=%d present=0x%08X",
+                      snap.frame_id, snap.mode, snap.active_area_id, snap.player_known, snap.minimap_confidence,
+                      snap.minimap_cx, snap.minimap_cy, snap.minimap_ui_scale, snap.mm_1080_px_per_native,
+                      len(self.db.get_visible_routes(snap.active_area_id, minimap=True)),
+                      self.db.overlay_minimap_routes_enabled, self.db.overlay_minimap_gps_enabled,
+                      self._minimap_preset_rows, self._minimap_gps_rows, present_hr & 0xFFFFFFFF)
 
     def _append_overworld_minimap_preset_instances(
         self, snap: VisionSnapshot, w: float, h: float, ui_scale: float, rows: list[list[float]],
@@ -1717,14 +1742,15 @@ class D3D11FrameLockedOverlay:
                 on = gid in self.db.active_groups
                 col = GROUP_META.get(gid, {}).get("color", "#5EC2F2")
                 chips.append((glabel, "group", gid, on, col))
-            chips.append((f"画GPS(F6){f'·{gps_cnt}' if gps_cnt else ''}", "gps_draw", "", self.gps_draw_mode, "#4AF2C2"))
-            if r_slot_n >= 2:
-                chips.append((f"⇄ 路线{r_slot_i}/{r_slot_n}", "gps_switch", "", False, "#5EC2F2"))
-            if gps_cnt > 0:
-                chips.append(("↺ 重跑", "gps_restart", "", gps_done, "#E5B85C"))
-                chips.append(("＋新线", "gps_new", "", False, "#4AF2C2"))
-                chips.append(("删本线" if r_slot_n >= 2 else "清空GPS", "gps_clear", "", False, "#E86A58"))
-            chips.append(("路线", "routes", "", self.db.show_routes, "#E5B85C"))
+            if self.db.overlay_minimap_gps_enabled:
+                chips.append((f"画GPS(F6){f'·{gps_cnt}' if gps_cnt else ''}", "gps_draw", "", self.gps_draw_mode, "#4AF2C2"))
+                if r_slot_n >= 2:
+                    chips.append((f"⇄ 路线{r_slot_i}/{r_slot_n}", "gps_switch", "", False, "#5EC2F2"))
+                if gps_cnt > 0:
+                    chips.append(("↺ 重跑", "gps_restart", "", gps_done, "#E5B85C"))
+                    chips.append(("＋新线", "gps_new", "", False, "#4AF2C2"))
+                    chips.append(("删本线" if r_slot_n >= 2 else "清空GPS", "gps_clear", "", False, "#E86A58"))
+            chips.append(("大地图路线", "routes", "", self.db.overlay_bigmap_routes_enabled, "#E5B85C"))
             chips.append(("隐已拿", "hide_done", "", self.db.hide_done, "#3CC896"))
             chips.append(("撤销核销", "undo", "", False, "#F0C362"))
             chips.append(("星图台(F9)", "web", "", False, "#5EC2F2"))
@@ -1746,7 +1772,8 @@ class D3D11FrameLockedOverlay:
             gps_cnt,
             gps_done,
             tuple(sorted(self.db.active_groups)),
-            self.db.show_routes,
+            self.db.overlay_bigmap_routes_enabled,
+            self.db.overlay_minimap_gps_enabled,
             self.db.hide_done,
             round(ui_scale, 2),
         )
@@ -1961,8 +1988,10 @@ class D3D11FrameLockedOverlay:
                     self._want_interactive = None
                     want_gps = self._want_gps_draw
                     self._want_gps_draw = None
-                if not self.db.overlay_enabled or not self.db.overlay_bigmap_enabled:
-                    want_inter = want_gps = False
+                if not self.db.overlay_enabled or not self.db.bigmap_projection_enabled:
+                    want_inter = False
+                if not self.db.overlay_enabled or not self.db.overlay_minimap_gps_enabled:
+                    want_gps = False
                 ui_toggled = False
                 if want_inter is not None and want_inter != self.interactive:
                     self.interactive = want_inter
@@ -1987,8 +2016,10 @@ class D3D11FrameLockedOverlay:
                         if self._want_gps_draw is not None:
                             want_gps = self._want_gps_draw
                             self._want_gps_draw = None
-                    if not self.db.overlay_enabled or not self.db.overlay_bigmap_enabled:
-                        want_inter = want_gps = False
+                    if not self.db.overlay_enabled or not self.db.bigmap_projection_enabled:
+                        want_inter = False
+                    if not self.db.overlay_enabled or not self.db.overlay_minimap_gps_enabled:
+                        want_gps = False
                     if want_inter is not None and want_inter != self.interactive:
                         self.interactive = want_inter
                         ui_toggled = True
@@ -2101,6 +2132,7 @@ class D3D11FrameLockedOverlay:
                         last_mode = snap.mode
                         inst = self.build_gpu_instances(baker, snap, float(gpu._sc_size[0]), float(gpu._sc_size[1]))
                         present_hr = gpu.present_frame(blit_locked_frame=False, instances=inst)
+                        self._log_route_projection(snap, present_hr)
                         if t_loop0 >= next_frame_log:
                             next_frame_log = t_loop0 + 3.0
                             log.info("投影诊断 backend=%s mode=%s player=%s instances=%d visible=%s hwnd=%s present=0x%08X",
@@ -2142,7 +2174,7 @@ class D3D11FrameLockedOverlay:
 
                 cur_gps_ver = self.gps.gps_version if self.gps is not None else 0
 
-                if was_locked_blit and not self.db.overlay_bigmap_enabled:
+                if was_locked_blit and not self.db.bigmap_projection_enabled:
                     gpu.present_frame(False, None)
                     was_locked_blit = False
                 if acq == "new_frame":
@@ -2191,11 +2223,12 @@ class D3D11FrameLockedOverlay:
                     # Always present every new captured GPU frame (even during 120ms hold window) so terrain NEVER freezes!
                     self._ui_dirty = False
                     t_p0 = time.perf_counter()
-                    lock_blit = (is_fg and self.db.overlay_enabled and self.db.overlay_bigmap_enabled and snap.mode == "big_map" and snap.big_map_view is not None)
+                    lock_blit = (is_fg and self.db.overlay_enabled and self.db.bigmap_projection_enabled and snap.mode == "big_map" and snap.big_map_view is not None)
                     inst = self.build_gpu_instances(
                         baker, snap, float(gpu._sc_size[0]), float(gpu._sc_size[1]), use_atw=False
                     )
                     present_hr = gpu.present_frame(blit_locked_frame=lock_blit, instances=inst)
+                    self._log_route_projection(snap, present_hr)
                     if t_loop0 >= next_frame_log:
                         next_frame_log = t_loop0 + 3.0
                         log.debug("投影 backend=%s mode=%s player=%s map=%s instances=%d visible=%s hwnd=%s locked_blit=%s present=0x%08X",
@@ -2215,7 +2248,7 @@ class D3D11FrameLockedOverlay:
                     # WGC supplies new frames; limit overworld processing to the existing GPS cadence.
                     if snap.mode != "big_map":
                         if snap.mode == "overworld":
-                            gps_act = bool(self.gps is not None and self.gps.get_snapshot().active)
+                            gps_act = bool(self.db.overlay_minimap_gps_enabled and self.gps is not None and self.gps.get_snapshot().active)
                             target_dt = 0.016 if gps_act else 0.024
                         else:
                             target_dt = 0.024
@@ -2240,9 +2273,10 @@ class D3D11FrameLockedOverlay:
                         last_state_ver = self.db.state_version
                         last_gps_ver = cur_gps_ver
                         self._ui_dirty = False
-                        lock_blit = (is_fg and self.db.overlay_enabled and self.db.overlay_bigmap_enabled and snap.mode == "big_map" and snap.big_map_view is not None and was_locked_blit)
+                        lock_blit = (is_fg and self.db.overlay_enabled and self.db.bigmap_projection_enabled and snap.mode == "big_map" and snap.big_map_view is not None and was_locked_blit)
                         inst = self.build_gpu_instances(baker, snap, float(gpu._sc_size[0]), float(gpu._sc_size[1]))
-                        gpu.present_frame(blit_locked_frame=lock_blit, instances=inst)
+                        present_hr = gpu.present_frame(blit_locked_frame=lock_blit, instances=inst)
+                        self._log_route_projection(snap, present_hr)
                         last_anim_present_mono = time.perf_counter()
                     elif cap_tag.startswith("wgc_"):
                         # WGC TryGetNextFrame is non-blocking.
@@ -2268,7 +2302,8 @@ class D3D11FrameLockedOverlay:
                             self._apply_win32_passthrough(True, return_focus_hwnd=target_hwnd if is_fg else 0)
                         last_mode = snap.mode
                         inst = self.build_gpu_instances(baker, snap, float(gpu._sc_size[0]), float(gpu._sc_size[1]), use_atw=False)
-                        gpu.present_frame(False, inst)
+                        present_hr = gpu.present_frame(False, inst)
+                        self._log_route_projection(snap, present_hr)
                     else:
                         self.engine.set_capture_idle()
                         last_mode = "idle"

@@ -26,6 +26,29 @@ class ReleaseProgressTests(unittest.TestCase):
         self.assertEqual([self.db.stats_summary(area)["group_counts"]["sidequest"]["total"]
                           for area in (None, 100000, 101000, 200000)], [77, 24, 36, 17])
 
+    def test_legacy_route_settings_migrate_independently(self):
+        import json
+
+        db = self.db
+        filters = db.get_filter_state()
+        filters.pop("overlay_bigmap_routes_enabled")
+        filters.pop("overlay_minimap_routes_enabled")
+        filters["show_routes"] = True
+        filters["overlay_bigmap_enabled"] = False
+        filters["overlay_minimap_gps_enabled"] = False
+        db.state_file.write_text(json.dumps(filters), encoding="utf-8")
+        migrated = MapDatabase(state_file=db.state_file)
+        self.assertFalse(migrated.overlay_bigmap_routes_enabled)
+        self.assertTrue(migrated.overlay_minimap_routes_enabled)
+        self.assertFalse(migrated.overlay_minimap_gps_enabled)
+        self.assertEqual(migrated.visible_route_ids, db.visible_route_ids)
+        migrated.update_filters(overlay_bigmap_routes_enabled=True)
+        self.assertTrue(migrated.bigmap_projection_enabled)
+        self.assertTrue(migrated.get_visible_routes(100000))
+        migrated.update_filters(overlay_bigmap_routes_enabled=False)
+        self.assertFalse(migrated.bigmap_projection_enabled)
+        self.assertTrue(migrated.get_visible_routes(100000, minimap=True))
+
     def test_persistent_route_selection_and_minimap(self):
         from math import hypot
         from ap_map_overlay.gps_router import GpsNavigator, compute_preset_minimap_segments
@@ -38,7 +61,7 @@ class ReleaseProgressTests(unittest.TestCase):
         wx, wz = db.areas[aid].projection.pixel_to_world(*target)
         args = (db, aid, wx, wz, 1920, 1080)
         kwargs = dict(mm_px_per_native=1.0, minimap_center=(145.5, 123.5), minimap_scale=1.0)
-        db.update_filters(show_routes=True, visible_route_ids=[first["id"], second["id"], "unknown", first["id"]])
+        db.update_filters(overlay_bigmap_routes_enabled=True, overlay_minimap_routes_enabled=True, visible_route_ids=[first["id"], second["id"], "unknown", first["id"]])
         self.assertEqual([r["id"] for r in db.get_visible_routes(aid)], [first["id"], second["id"]])
         before = compute_preset_minimap_segments(*args, **kwargs)
         self.assertTrue(before)
@@ -49,14 +72,19 @@ class ReleaseProgressTests(unittest.TestCase):
         nav.add_waypoint_world(aid, wx, wz)
         nav.update_player_position(aid, wx, wz)
         self.assertEqual(compute_preset_minimap_segments(*args, **kwargs), before)
-        db.update_filters(show_routes=False)
+        db.update_filters(overlay_minimap_routes_enabled=False)
         self.assertEqual(compute_preset_minimap_segments(*args, **kwargs), [])
         reloaded = MapDatabase(state_file=db.state_file)
         self.assertEqual(reloaded.visible_route_ids, sorted([first["id"], second["id"]]))
-        self.assertFalse(reloaded.show_routes)
-        reloaded.update_filters(show_routes=True)
+        self.assertFalse(reloaded.overlay_minimap_routes_enabled)
+        self.assertTrue(reloaded.overlay_bigmap_routes_enabled)
+        self.assertEqual(len(reloaded.get_visible_routes(aid)), 2)
+        reloaded.update_filters(overlay_minimap_routes_enabled=True)
         self.assertEqual(compute_preset_minimap_segments(reloaded, *args[1:], **kwargs), before)
-        reloaded.update_filters(visible_route_ids=[])
+        reloaded.update_filters(overlay_bigmap_routes_enabled=False, overlay_minimap_gps_enabled=False)
+        self.assertEqual(reloaded.get_visible_routes(aid), [])
+        self.assertEqual(compute_preset_minimap_segments(reloaded, *args[1:], **kwargs), before)
+        reloaded.update_filters(overlay_bigmap_routes_enabled=True, visible_route_ids=[])
         self.assertEqual(reloaded.get_visible_routes(aid), [])
 
     def test_refresh_chest_routes_and_filter(self):

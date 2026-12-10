@@ -481,7 +481,7 @@ def main() -> None:
             assert gpu_track_err < 0.35, f"GPU fast-path tracking error too large: {gpu_track_err:.3f}px"
 
             # Verify D3D11 single-swapchain frame-locked composition: 1:1 bit-exact terrain + instanced markers & SDF routes
-            db.update_filters(show_routes=True)
+            db.update_filters(overlay_bigmap_routes_enabled=True)
             ctrl = D3D11FrameLockedOverlay(db, engine, web_port=18765)
             baker = GpuSpriteBaker(gpu.atlas)
             inst_big = ctrl.build_gpu_instances(baker, snap_g2, 2560.0, 1440.0)

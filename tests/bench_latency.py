@@ -39,7 +39,7 @@ def main() -> None:
     app = QApplication.instance() or QApplication([])
     with tempfile.TemporaryDirectory(prefix="ap_bench_") as tmp_dir:
         db = MapDatabase(state_file=Path(tmp_dir) / "bench_state.json")
-        db.update_filters(show_routes=True)
+        db.update_filters(overlay_bigmap_routes_enabled=True)
         engine = VisionEngine(db)
         overlay = MoonlightTransparentOverlay(
             db, engine, web_port=18765, register_hotkeys=False, enable_tray=False
@@ -131,7 +131,7 @@ def main() -> None:
             painter.end()
             pan_paint_times.append((time.perf_counter() - tp) * 1000.0)
 
-        db.update_filters(show_routes=False)
+        db.update_filters(overlay_bigmap_routes_enabled=False)
         for pi in range(30):
             v_pan = dc_replace(base_pan_v, left=base_pan_v.left - pi * 9.0, top=base_pan_v.top - pi * 4.0, is_moving=True)
             snap_pan = dc_replace(snap, big_map_view=v_pan)

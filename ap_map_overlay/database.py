@@ -408,7 +408,8 @@ class MapDatabase:
         self.overlay_enabled = True
         self.overlay_bigmap_enabled = True
         self.overlay_minimap_gps_enabled = True
-        self.show_routes: bool = False
+        self.overlay_bigmap_routes_enabled: bool = False
+        self.overlay_minimap_routes_enabled: bool = False
         self.visible_route_ids: list[str] = []
         self.hide_done: bool = False
         self.auto_verify_kibo_puzzle: bool = True
@@ -639,7 +640,9 @@ class MapDatabase:
                     self.debug_verbose_log = saved.get("debug_verbose_log") is True
                     self.debug_attach_crops = saved.get("debug_attach_crops") is True
                     self.search_query = str(saved.get("search_query", ""))
-                    self.show_routes = bool(saved.get("show_routes", False))
+                    legacy_routes = bool(saved.get("show_routes", False))
+                    self.overlay_bigmap_routes_enabled = bool(saved.get("overlay_bigmap_routes_enabled", legacy_routes and self.overlay_bigmap_enabled))
+                    self.overlay_minimap_routes_enabled = bool(saved.get("overlay_minimap_routes_enabled", legacy_routes))
                     if isinstance(saved.get("visible_route_ids"), list):
                         self.visible_route_ids = self._normalize_visible_route_ids(saved["visible_route_ids"])
                     self.hide_done = bool(saved.get("hide_done", False))
@@ -787,9 +790,14 @@ class MapDatabase:
         known = {r["id"] for routes in self.routes_by_area.values() for r in routes}
         return sorted({rid for rid in route_ids if isinstance(rid, str) and rid in known})
 
-    def get_visible_routes(self, area_id: int) -> list[dict[str, Any]]:
+    @property
+    def bigmap_projection_enabled(self) -> bool:
+        return self.overlay_bigmap_enabled or self.overlay_bigmap_routes_enabled or self.overlay_minimap_gps_enabled
+
+    def get_visible_routes(self, area_id: int, *, minimap: bool = False) -> list[dict[str, Any]]:
         with self._lock:
-            if not self.show_routes:
+            enabled = self.overlay_minimap_routes_enabled if minimap else self.overlay_bigmap_routes_enabled
+            if not self.overlay_enabled or not enabled:
                 return []
             selected = set(self.visible_route_ids)
             return [route for route in self.routes_by_area.get(area_id, []) if route["id"] in selected]
@@ -805,7 +813,8 @@ class MapDatabase:
                 "auto_check_update": self.auto_check_update,
                 "search_query": self.search_query,
                 "active_groups": sorted(self.active_groups),
-                "show_routes": self.show_routes,
+                "overlay_bigmap_routes_enabled": self.overlay_bigmap_routes_enabled,
+                "overlay_minimap_routes_enabled": self.overlay_minimap_routes_enabled,
                 "visible_route_ids": list(self.visible_route_ids),
                 "hide_done": self.hide_done,
                 "auto_verify_kibo_puzzle": self.auto_verify_kibo_puzzle,
@@ -820,7 +829,8 @@ class MapDatabase:
         overlay_bigmap_enabled: bool | None = None,
         overlay_minimap_gps_enabled: bool | None = None,
         active_groups: list[str] | None = None,
-        show_routes: bool | None = None,
+        overlay_bigmap_routes_enabled: bool | None = None,
+        overlay_minimap_routes_enabled: bool | None = None,
         visible_route_ids: list[str] | None = None,
         hide_done: bool | None = None,
         auto_verify_kibo_puzzle: bool | None = None,
@@ -839,15 +849,14 @@ class MapDatabase:
                                ("debug_verbose_log", debug_verbose_log),
                                ("debug_attach_crops", debug_attach_crops),
                                ("overlay_bigmap_enabled", overlay_bigmap_enabled),
-                               ("overlay_minimap_gps_enabled", overlay_minimap_gps_enabled)):
+                               ("overlay_minimap_gps_enabled", overlay_minimap_gps_enabled),
+                               ("overlay_bigmap_routes_enabled", overlay_bigmap_routes_enabled),
+                               ("overlay_minimap_routes_enabled", overlay_minimap_routes_enabled)):
                 if value is not None and bool(value) != getattr(self, key):
                     setattr(self, key, bool(value))
                     changed = True
             if active_groups is not None and set(active_groups) != self.active_groups:
                 self.active_groups = set(active_groups)
-                changed = True
-            if show_routes is not None and bool(show_routes) != self.show_routes:
-                self.show_routes = bool(show_routes)
                 changed = True
             if visible_route_ids is not None:
                 normalized = self._normalize_visible_route_ids(visible_route_ids)
