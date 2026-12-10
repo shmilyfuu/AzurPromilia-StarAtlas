@@ -1,0 +1,54 @@
+name: Windows portable release
+
+on:
+  push:
+    branches:
+      - feature/refresh-chest-routes
+    paths:
+      - '.github/workflows/windows-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      RELEASE_TAG: v1.0.1-fork.1
+      ZIP_NAME: AzurPromilia-StarAtlas-v1.0.1-fork.1-win-x64.zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt pywin32 fastapi uvicorn pyinstaller pefile
+      - name: Check source and resources
+        run: |
+          python -m compileall -q ap_map_overlay run_overlay.py
+          python scripts/build_release.py --check
+      - name: Build Windows portable application
+        run: python scripts/build_release.py
+      - name: Archive verified release
+        shell: pwsh
+        run: |
+          $folder = Get-ChildItem dist -Directory | Select-Object -First 1
+          Copy-Item LICENSE -Destination $folder.FullName
+          python -c "import shutil,os; shutil.make_archive(os.environ['ZIP_NAME'][:-4], 'zip', 'dist')"
+          Get-FileHash $env:ZIP_NAME -Algorithm SHA256 | Format-List
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StarAtlas-Windows-x64
+          path: ${{ env.ZIP_NAME }}
+          if-no-files-found: error
+      - name: Publish fork preview
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:RELEASE_TAG $env:ZIP_NAME --target $env:GITHUB_SHA --repo $env:GITHUB_REPOSITORY --title "星图 v1.0.1-fork.1" --prerelease --notes "Windows x64 便携测试版。包含后台窗口采集修复、新芽山谷与弗利斯城邦刷新宝箱巡查路线、常驻路线多选、大小地图独立路线开关和 GPS 独立领航。解压完整目录后双击蓝色星原领航台.exe。原作者：天之圣杯hikari。"

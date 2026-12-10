@@ -123,8 +123,8 @@ def validate_release(dest, files):
     exe = dest / (APP_NAME + ".exe")
     verify_isolation(dest)
     entries = list(dest.rglob("*"))
-    if len(files) != 123:
-        raise ValueError("离线资源应为 123 份")
+    if len(files) != 126:
+        raise ValueError("离线资源应为 126 份")
     for rel in files:
         if (ROOT / rel).read_bytes() != (dest / "_internal" / rel).read_bytes():
             raise ValueError(f"离线资源校验失败：{rel}")
