@@ -46,7 +46,7 @@ import win32con
 import win32gui
 
 from .database import GROUP_META, MapDatabase, RAW_APBM_DIR
-from .gps_router import compute_preset_minimap_segments
+from .gps_router import compute_preset_minimap_segments, compute_minimap_pois, minimap_marker_rect
 from .raw_input_atw import WM_INPUT
 from .vision_engine import VisionEngine, VisionSnapshot
 
@@ -828,6 +828,8 @@ class MoonlightTransparentOverlay(QWidget):
                     p.drawLine(QPointF(ax, ay), QPointF(bx, by))
                     p.setPen(QPen(QColor(color), 2.1 * ui_scale, Qt.SolidLine, Qt.RoundCap))
                     p.drawLine(QPointF(ax, ay), QPointF(bx, by))
+            if self.db.overlay_minimap_pois_enabled:
+                self._paint_overworld_minimap_pois(p, snap, w, h)
             self._paint_overworld_minimal_indicator(p, snap, ui_scale)
             if self.interactive:
                 self._paint_top_capsule_bar(p, snap, w, ui_scale)
@@ -836,6 +838,29 @@ class MoonlightTransparentOverlay(QWidget):
 
         if snap.recent_toasts:
             self._paint_toasts(p, list(snap.recent_toasts), w, ui_scale)
+
+    def _paint_overworld_minimap_pois(
+        self, p: QPainter, snap: VisionSnapshot, w: float, h: float,
+    ) -> None:
+        if not snap.player_known:
+            return
+        mm_u = snap.minimap_ui_scale if snap.minimap_ui_scale > 0 else min(w / 1920.0, h / 1080.0)
+        mm_px_nat = (snap.mm_1080_px_per_native * mm_u) if snap.mm_1080_px_per_native > 0 else None
+        mm_ctr = (snap.minimap_cx, snap.minimap_cy) if (snap.minimap_cx > 0 and snap.minimap_cy > 0) else None
+        projected = compute_minimap_pois(
+            self.db, snap.active_area_id, snap.player_wx, snap.player_wz, int(round(w)), int(round(h)),
+            mm_px_per_native=mm_px_nat, minimap_center=mm_ctr, minimap_scale=mm_u,
+        )
+        if projected is None:
+            return
+        cx, cy, radius, markers = projected
+        for poi, sx, sy in markers:
+            sprite, ax, ay = self._get_marker_sprite(
+                poi["icon"], poi["group_id"], poi["tier"], poi["status"], 7, False
+            )
+            rect = minimap_marker_rect(sx, sy, sprite.width(), sprite.height(), ax, ay, cx, cy, radius, mm_u)
+            if rect is not None:
+                p.drawPixmap(QRectF(*rect), sprite, QRectF(sprite.rect()))
 
     def _paint_overworld_minimal_indicator(self, p: QPainter, snap: VisionSnapshot, ui_scale: float) -> None:
         """Subtle translucent micro-pill below the minimap confirming v3.1 radar is live without obstructing gameplay."""

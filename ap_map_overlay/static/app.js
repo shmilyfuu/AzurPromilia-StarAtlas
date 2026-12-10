@@ -15,6 +15,7 @@
     viewMode: new URLSearchParams(window.location.search).get("mode") === "overlay" ? "overlay" : "atlas",
     filters: {
       active_groups: [],
+      overlay_minimap_pois_enabled: false,
       overlay_bigmap_routes_enabled: false,
       overlay_minimap_routes_enabled: false,
       visible_route_ids: [],
@@ -1159,7 +1160,7 @@
   }
 
   function syncProjectionControls() {
-    for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_bigmap_routes_enabled",
+    for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_pois_enabled", "overlay_bigmap_routes_enabled",
                        "overlay_minimap_routes_enabled", "overlay_minimap_gps_enabled"]) {
       document.getElementById(key).checked = Boolean(state.filters[key]);
     }
@@ -1652,7 +1653,7 @@
       pushFilterPatch({ active_groups: [] });
     };
 
-    for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_bigmap_routes_enabled",
+    for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_pois_enabled", "overlay_bigmap_routes_enabled",
                        "overlay_minimap_routes_enabled", "overlay_minimap_gps_enabled"]) {
       document.getElementById(key).onchange = (event) => pushFilterPatch({ [key]: event.target.checked });
     }

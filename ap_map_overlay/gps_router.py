@@ -14,6 +14,8 @@ import threading
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
+
 from .database import MapDatabase, PROJECT_ROOT
 
 
@@ -292,6 +294,45 @@ def _minimap_geometry(
     radius = 85.0 * height_scale
     px, py = proj.world_to_pixel(player_wx, player_wz)
     return cx, cy, radius, px, py, scale
+
+
+def compute_minimap_pois(
+    db: MapDatabase, area_id: int, player_wx: float, player_wz: float, vw: int, vh: int, *,
+    mm_px_per_native: float | None = None,
+    minimap_center: tuple[float, float] | None = None,
+    minimap_scale: float | None = None,
+) -> tuple[float, float, float, list[tuple[dict[str, Any], float, float]]] | None:
+    """Project the shared filtered POIs into the same minimap disc as GPS and preset routes."""
+    if (not db.overlay_enabled or not db.overlay_minimap_pois_enabled
+            or area_id not in db.areas or vw <= 0 or vh <= 0
+            or not all(math.isfinite(v) for v in (vw, vh, player_wx, player_wz))):
+        return None
+    cx, cy, radius, px, py, scale = _minimap_geometry(
+        db.areas[area_id].projection, player_wx, player_wz, vw, vh,
+        mm_px_per_native=mm_px_per_native, minimap_center=minimap_center, minimap_scale=minimap_scale,
+    )
+    _, points, xs, ys = db.query_visible_pois_indexed(area_id)
+    dx, dy = (xs - px) * scale, (ys - py) * scale
+    visible = np.flatnonzero(dx * dx + dy * dy <= radius * radius)
+    markers = [(points[int(i)], cx + float(dx[i]), cy + float(dy[i])) for i in visible]
+    # Completed markers use the normal subdued style and sit beneath uncollected markers.
+    markers.sort(key=lambda item: item[0]["status"] != "done")
+    return cx, cy, radius, markers
+
+
+def minimap_marker_rect(
+    sx: float, sy: float, width: float, height: float, anchor_x: float, anchor_y: float,
+    cx: float, cy: float, radius: float, ui_scale: float,
+) -> tuple[float, float, float, float] | None:
+    """Keep the entire compact marker sprite within the circular minimap."""
+    scale = 0.80 * ui_scale
+    x, y = sx - anchor_x * scale, sy - anchor_y * scale
+    w, h = width * scale, height * scale
+    far_x = max(abs(x - cx), abs(x + w - cx))
+    far_y = max(abs(y - cy), abs(y + h - cy))
+    if far_x * far_x + far_y * far_y > radius * radius:
+        return None
+    return x, y, w, h
 
 
 def compute_preset_minimap_segments(

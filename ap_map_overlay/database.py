@@ -407,6 +407,7 @@ class MapDatabase:
         self.active_groups: set[str] = {g["id"] for g in FILTER_GROUPS if g["default_on"]}
         self.overlay_enabled = True
         self.overlay_bigmap_enabled = True
+        self.overlay_minimap_pois_enabled = False
         self.overlay_minimap_gps_enabled = True
         self.overlay_bigmap_routes_enabled: bool = False
         self.overlay_minimap_routes_enabled: bool = False
@@ -635,7 +636,7 @@ class MapDatabase:
                     self.auto_history = saved.get("auto_history", [])
                     if "active_groups" in saved:
                         self.active_groups = set(saved["active_groups"])
-                    for key in ("overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_gps_enabled"):
+                    for key in ("overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_pois_enabled", "overlay_minimap_gps_enabled"):
                         setattr(self, key, bool(saved.get(key, True)))
                     self.debug_verbose_log = saved.get("debug_verbose_log") is True
                     self.debug_attach_crops = saved.get("debug_attach_crops") is True
@@ -807,6 +808,7 @@ class MapDatabase:
             return {
                 "overlay_enabled": self.overlay_enabled,
                 "overlay_bigmap_enabled": self.overlay_bigmap_enabled,
+                "overlay_minimap_pois_enabled": self.overlay_minimap_pois_enabled,
                 "overlay_minimap_gps_enabled": self.overlay_minimap_gps_enabled,
                 "debug_verbose_log": self.debug_verbose_log,
                 "debug_attach_crops": self.debug_attach_crops,
@@ -827,6 +829,7 @@ class MapDatabase:
         *,
         overlay_enabled: bool | None = None,
         overlay_bigmap_enabled: bool | None = None,
+        overlay_minimap_pois_enabled: bool | None = None,
         overlay_minimap_gps_enabled: bool | None = None,
         active_groups: list[str] | None = None,
         overlay_bigmap_routes_enabled: bool | None = None,
@@ -849,6 +852,7 @@ class MapDatabase:
                                ("debug_verbose_log", debug_verbose_log),
                                ("debug_attach_crops", debug_attach_crops),
                                ("overlay_bigmap_enabled", overlay_bigmap_enabled),
+                               ("overlay_minimap_pois_enabled", overlay_minimap_pois_enabled),
                                ("overlay_minimap_gps_enabled", overlay_minimap_gps_enabled),
                                ("overlay_bigmap_routes_enabled", overlay_bigmap_routes_enabled),
                                ("overlay_minimap_routes_enabled", overlay_minimap_routes_enabled)):

@@ -16,6 +16,7 @@ from .database import FILTER_GROUPS, RAW_APBM_DIR
 
 CORE = (
     ("overlay_bigmap_enabled", "大地图点位实时投影"),
+    ("overlay_minimap_pois_enabled", "小地图点位实时投影"),
     ("overlay_bigmap_routes_enabled", "大地图路线"),
     ("overlay_minimap_routes_enabled", "小地图路线"),
     ("overlay_minimap_gps_enabled", "GPS 领航"),
@@ -351,7 +352,7 @@ class ControlHubWindow(QWidget):
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(5)
+        grid.setVerticalSpacing(4)
         grid.setColumnMinimumWidth(0, 214)
         grid.setColumnStretch(2, 1)
         grid.addWidget(label("核心功能开关", "section"), 0, 0)
@@ -360,7 +361,7 @@ class ControlHubWindow(QWidget):
         for i, (key, title) in enumerate(CORE, 1):
             frame = QFrame()
             frame.setObjectName("row")
-            frame.setFixedHeight(32)
+            frame.setFixedHeight(29)
             line = box(frame, True, (8, 0, 8, 0), 5)
             line.addWidget(label(title))
             line.addStretch()

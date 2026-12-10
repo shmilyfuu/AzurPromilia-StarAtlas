@@ -87,6 +87,44 @@ class ReleaseProgressTests(unittest.TestCase):
         reloaded.update_filters(overlay_bigmap_routes_enabled=True, visible_route_ids=[])
         self.assertEqual(reloaded.get_visible_routes(aid), [])
 
+    def test_minimap_poi_projection_filters_and_visibility(self):
+        from ap_map_overlay.gps_router import compute_minimap_pois, minimap_marker_rect
+
+        db = self.db
+        aid = 100000
+        poi = next(p for p in db.pois_by_area[aid] if p.group_id == "daily_chest")
+        wx, wz = db.areas[aid].projection.pixel_to_world(poi.native_px, poi.native_py)
+        args = (aid, wx, wz, 1920, 1080)
+        kwargs = dict(mm_px_per_native=1.0, minimap_center=(145.5, 123.5), minimap_scale=1.0)
+        self.assertFalse(db.overlay_minimap_pois_enabled)
+        self.assertIsNone(compute_minimap_pois(db, *args, **kwargs))
+        db.update_filters(overlay_minimap_pois_enabled=True, overlay_bigmap_enabled=False,
+                          overlay_bigmap_routes_enabled=False, overlay_minimap_routes_enabled=False,
+                          overlay_minimap_gps_enabled=False, active_groups=["daily_chest"])
+        cx, cy, radius, markers = compute_minimap_pois(db, *args, **kwargs)
+        self.assertEqual((cx, cy, radius), (145.5, 123.5, 85.0))
+        self.assertTrue(all(item["group_id"] == "daily_chest" for item, _, _ in markers))
+        for item, x, y in markers:
+            self.assertLessEqual((x - cx)**2 + (y - cy)**2, radius**2 + 0.01)
+        _, x, y = next(item for item in markers if item[0]["id"] == poi.id)
+        self.assertAlmostEqual(x, cx, places=1)
+        self.assertAlmostEqual(y, cy, places=1)
+        self.assertIsNotNone(minimap_marker_rect(x, y, 28, 30, 14, 15, cx, cy, radius, 1.0))
+        self.assertIsNone(minimap_marker_rect(cx + radius - 1, cy, 28, 30, 14, 15, cx, cy, radius, 1.0))
+        db.mark_done(poi.id)
+        markers = compute_minimap_pois(db, *args, **kwargs)[3]
+        self.assertEqual(next(p["status"] for p, _, _ in markers if p["id"] == poi.id), "done")
+        db.update_filters(hide_done=True)
+        self.assertNotIn(poi.id, [p["id"] for p, _, _ in compute_minimap_pois(db, *args, **kwargs)[3]])
+        db.update_filters(active_groups=[])
+        self.assertEqual(compute_minimap_pois(db, *args, **kwargs)[3], [])
+        reloaded = MapDatabase(state_file=db.state_file)
+        self.assertTrue(reloaded.overlay_minimap_pois_enabled)
+        self.assertFalse(reloaded.overlay_bigmap_enabled)
+        self.assertFalse(reloaded.overlay_minimap_gps_enabled)
+        reloaded.update_filters(overlay_enabled=False)
+        self.assertIsNone(compute_minimap_pois(reloaded, *args, **kwargs))
+
     def test_refresh_chest_routes_and_filter(self):
         from math import hypot
 

@@ -57,7 +57,7 @@ from .d3d11_compositor import (
 )
 from .app_meta import OVERLAY_TITLE
 from .database import FILTER_GROUPS, GROUP_META, MapDatabase, RAW_APBM_DIR
-from .gps_router import GpsNavigator, compute_preset_minimap_segments
+from .gps_router import GpsNavigator, compute_preset_minimap_segments, compute_minimap_pois, minimap_marker_rect
 from .raw_input_atw import WM_INPUT
 from .vision_engine import VisionEngine, VisionSnapshot, detect_minimap_player_heading
 
@@ -1340,6 +1340,8 @@ class D3D11FrameLockedOverlay:
                 before = len(rows)
                 self._append_overworld_minimap_preset_instances(snap, w, h, ui_scale, rows)
                 self._minimap_preset_rows = len(rows) - before
+            if self.db.overlay_minimap_pois_enabled:
+                self._append_overworld_minimap_poi_instances(baker, snap, w, h, rows)
             if self.db.overlay_minimap_gps_enabled:
                 before = len(rows)
                 self._append_overworld_minimap_gps_instances(baker, snap, w, h, ui_scale, rows)
@@ -1485,6 +1487,30 @@ class D3D11FrameLockedOverlay:
                       len(self.db.get_visible_routes(snap.active_area_id, minimap=True)),
                       self.db.overlay_minimap_routes_enabled, self.db.overlay_minimap_gps_enabled,
                       self._minimap_preset_rows, self._minimap_gps_rows, present_hr & 0xFFFFFFFF)
+
+    def _append_overworld_minimap_poi_instances(
+        self, baker: GpuSpriteBaker, snap: VisionSnapshot, w: float, h: float, rows: list[list[float]],
+    ) -> None:
+        if not snap.player_known:
+            return
+        mm_u = snap.minimap_ui_scale if snap.minimap_ui_scale > 0 else min(w / 1920.0, h / 1080.0)
+        mm_px_nat = (snap.mm_1080_px_per_native * mm_u) if snap.mm_1080_px_per_native > 0 else None
+        mm_ctr = (snap.minimap_cx, snap.minimap_cy) if (snap.minimap_cx > 0 and snap.minimap_cy > 0) else None
+        projected = compute_minimap_pois(
+            self.db, snap.active_area_id, snap.player_wx, snap.player_wz, int(round(w)), int(round(h)),
+            mm_px_per_native=mm_px_nat, minimap_center=mm_ctr, minimap_scale=mm_u,
+        )
+        if projected is None:
+            return
+        cx, cy, radius, markers = projected
+        for poi, sx, sy in markers:
+            u0, v0, u1, v1, sw, sh, ax, ay = baker.get_marker(
+                poi["icon"], poi["group_id"], poi["tier"], poi["status"], 7, False
+            )
+            rect = minimap_marker_rect(sx, sy, sw, sh, ax, ay, cx, cy, radius, mm_u)
+            if rect is not None:
+                x, y, rw, rh = rect
+                rows.append([x, y, rw, rh, u0, v0, u1, v1, 1.0, w + 64.0, 0.0, 0.0])
 
     def _append_overworld_minimap_preset_instances(
         self, snap: VisionSnapshot, w: float, h: float, ui_scale: float, rows: list[list[float]],
