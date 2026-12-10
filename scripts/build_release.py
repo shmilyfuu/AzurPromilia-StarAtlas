@@ -23,7 +23,7 @@ RAW = Path("raw_apbm")
 ICONS = RAW / "maps/poi/icons"
 STATIC = Path("ap_map_overlay/static")
 README = "README_发布说明.txt"
-POI_COUNT = 12942
+POI_COUNT = 12943
 PRIVATE_DIRS = {"ops_cloudflare", "state", "logs", "design_reference"}
 PRIVATE_MARKERS = ("ops_cloudflare", "admin_key", "private_token_")
 PRIVATE_BYTES = tuple(s.encode(enc) for s in PRIVATE_MARKERS for enc in ("ascii", "utf-16-le", "utf-16-be"))
@@ -47,11 +47,14 @@ def manifest():
     for route in ("fls-1-full", "fls-2-mini", "fls-3-boss", "xysg-1-full", "xysg-2-mini", "xysg-3-boss", "xysg-4-butterfly-bat"):
         files.add(RAW / f"assets/routes/gzhzr-{route}.apbroute.json")
 
+    files.add(RAW / "assets/refresh_chest_candidates.json")
+    files.update(RAW / "assets/routes" / f"refresh-chest-{region}.apbroute.json" for region in ("xysg", "fls"))
+
     with tempfile.TemporaryDirectory(prefix="atlas-release-") as temp:
         db = MapDatabase(state_file=Path(temp) / "user_progress.json")
         rows = [poi for region in db.pois_by_area.values() for poi in region]
         portraits = {p.icon_rel for p in rows if p.category == "boss"}
-        if (len(rows), len(portraits), sum(map(len, db.routes_by_area.values()))) != (POI_COUNT, 27, 7):
+        if (len(rows), len(portraits), sum(map(len, db.routes_by_area.values()))) != (POI_COUNT, 27, 9):
             raise ValueError("点位、首领立绘或路线数量不符")
         icons = {p.icon_rel for p in rows} | {g["icon"] for g in FILTER_GROUPS} | set(BOSS_PORTRAIT_ICONS.values())
         icons.update(("game/mapnode_boss_sjbg.png", "game/mapnode_godboss_02.png", "game/mapnode_boss_02.png",
@@ -173,7 +176,7 @@ def main():
     print(json.dumps({"app": APP_NAME, "version": APP_VERSION, "resource_count": len(files),
                       "release_isolation_verified": bool(args.check and dest.exists()),
                       "areas": list(AREA_KEY_TO_ID.values()), "pois": POI_COUNT, "boss_portraits": 27,
-                      "routes": 7, "resources": [p.as_posix() for p in files]}, ensure_ascii=False))
+                      "routes": 9, "resources": [p.as_posix() for p in files]}, ensure_ascii=False))
     if args.check:
         return
     if dest.exists() and not args.replace:

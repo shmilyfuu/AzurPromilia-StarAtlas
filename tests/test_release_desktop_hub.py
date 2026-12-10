@@ -181,7 +181,7 @@ class ReleaseHubTests(unittest.TestCase):
         def click_title(text):
             target = next(b for b in self.hub.pages.currentWidget().findChildren(QPushButton) if b.text() == text)
             self.press(target)
-        for title, expected in (("全关", 0), ("全开", 12), ("核心探索", sum(g["default_on"] for g in FILTER_GROUPS))):
+        for title, expected in (("全关", 0), ("全开", len(FILTER_GROUPS)), ("核心探索", sum(g["default_on"] for g in FILTER_GROUPS))):
             click_title(title)
             self.assertEqual(len(self.db.active_groups), expected)
         for key, toggle in self.hub.groups.items():
@@ -310,7 +310,7 @@ class ReleaseHubTests(unittest.TestCase):
                              cwd=ROOT, capture_output=True, encoding="utf-8", check=True)
         report = json.loads(res.stdout)
         self.assertEqual(report["version"], app_meta.APP_VERSION)
-        self.assertEqual((report["pois"], report["boss_portraits"], report["routes"]), (12942, 27, 7))
+        self.assertEqual((report["pois"], report["boss_portraits"], report["routes"]), (12943, 27, 9))
         resources = report["resources"]
         self.assertIn("ap_map_overlay/static/assets/sifria_bg.jpg", resources)
         for extension in ("png", "ico"):

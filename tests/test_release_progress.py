@@ -22,9 +22,33 @@ class ReleaseProgressTests(unittest.TestCase):
             replace(poi, id="task:A:3", group_id="chest"), replace(poi, id="commission:42"),
         ]
         self.assertEqual(_keep_sidequest_starts(rows), [rows[i] for i in (1, 3, 4, 5, 6)])
-        self.assertEqual(len(self.db.poi_by_id), 12942)
+        self.assertEqual(len(self.db.poi_by_id), 12943)
         self.assertEqual([self.db.stats_summary(area)["group_counts"]["sidequest"]["total"]
                           for area in (None, 100000, 101000, 200000)], [77, 24, 36, 17])
+
+    def test_refresh_chest_routes_and_filter(self):
+        from math import hypot
+
+        db = self.db
+        db.update_filters(active_groups=["daily_chest"])
+        for aid, region, counts in ((100000, "xysg", [1, 9, 5, 33]), (101000, "fls", [2, 24, 24])):
+            points = db.query_visible_pois(aid)
+            self.assertEqual(len(points), sum(counts))
+            self.assertTrue(all(p["category"] == "daily_chest" for p in points))
+            route = next(r for r in db.routes_by_area[aid] if r["id"] == f"refresh-chest-{region}.apbroute")
+            self.assertEqual([len(s["points_native"]) - 1 for s in route["strokes"]], counts)
+            matched = set()
+            for stroke in route["strokes"]:
+                for x, y in stroke["points_native"][1:]:
+                    nearest = min(points, key=lambda p: hypot(p["npx"] - x, p["npy"] - y))
+                    self.assertLess(hypot(nearest["npx"] - x, nearest["npy"] - y), 24)
+                    matched.add(nearest["id"])
+            self.assertEqual(len(matched), sum(counts))
+        candidate = db.poi_by_id["route-refresh-chest:xysg:001"]
+        self.assertEqual((candidate.native_px, candidate.native_py), (4527.1, 1918.9))
+        self.assertIn("待实地核实", candidate.subtitle)
+        self.assertTrue(all(p.category != "daily_chest" for p in db.auto_verify_pois_by_area[100000]))
+        self.assertTrue(all(p.category != "daily_chest" for p in db.auto_verify_pois_by_area[101000]))
 
     def test_reset_counts_records_and_invalidates_caches(self):
         db = self.db

@@ -154,8 +154,16 @@ FILTER_GROUPS: list[dict[str, Any]] = [
             "reading",
             "viewpoint",
             "photo_spot",
-            "daily_chest",
         ],
+    },
+    {
+        "id": "daily_chest",
+        "label": "刷新宝箱",
+        "color": "#38D9F5",
+        "icon": "game/mapnode_firstchest.png",
+        "default_on": False,
+        "auto_verify_supported": False,
+        "categories": ["daily_chest"],
     },
     {
         "id": "sidequest",
@@ -416,6 +424,7 @@ class MapDatabase:
 
         self._load_areas()
         self._load_pois()
+        self._load_refresh_chest_candidates()
         self._load_routes()
         self._load_or_init_progress()
         diagnostics.sync_settings(self)
@@ -551,6 +560,32 @@ class MapDatabase:
             self.pois_by_area[aid] = area_list
             self.poi_by_id.update((poi.id, poi) for poi in area_list)
             self.auto_verify_pois_by_area[aid] = auto_list
+
+    def _load_refresh_chest_candidates(self) -> None:
+        path = RAW_APBM_DIR / "assets" / "refresh_chest_candidates.json"
+        if not path.is_file():
+            return
+        for point in json.loads(path.read_text(encoding="utf-8"))["points"]:
+            aid = int(point["area_id"])
+            if aid not in self.areas:
+                continue
+            proj = self.areas[aid].projection
+            px, py = map(float, point["native_xy"])
+            pid = str(point["id"])
+            if pid in self.poi_by_id or not (0 <= px <= proj.width and 0 <= py <= proj.height):
+                raise ValueError(f"Invalid refresh chest candidate: {pid}")
+            wx, wz = proj.pixel_to_world(px, py)
+            offset = 3072.0 if aid == 200000 else 0.0
+            entry = PoiEntry(
+                id=pid, area_id=aid, category="daily_chest",
+                category_label="刷新宝箱", group_id="daily_chest",
+                name="宝箱（刷新点）", world_x=wx, world_y=0.0, world_z=wz,
+                native_px=px, native_py=py, z7_px=px + offset, z7_py=py + offset,
+                tier="normal", subtitle=str(point["note"]),
+                icon_rel="game/mapnode_firstchest.png",
+            )
+            self.pois_by_area.setdefault(aid, []).append(entry)
+            self.poi_by_id[pid] = entry
 
     def _load_routes(self) -> None:
         rt_dir = RAW_APBM_DIR / "assets" / "routes"
