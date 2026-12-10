@@ -57,7 +57,7 @@ from .d3d11_compositor import (
 )
 from .app_meta import OVERLAY_TITLE
 from .database import FILTER_GROUPS, GROUP_META, MapDatabase, RAW_APBM_DIR
-from .gps_router import GpsNavigator
+from .gps_router import GpsNavigator, compute_preset_minimap_segments
 from .raw_input_atw import WM_INPUT
 from .vision_engine import VisionEngine, VisionSnapshot, detect_minimap_player_heading
 
@@ -601,7 +601,7 @@ class D3D11FrameLockedOverlay:
         self._rendered_pois: list[tuple[float, float, float, dict[str, Any]]] = []
         self._gps_waypoint_hitboxes: list[tuple[float, float, float, int]] = []
         self._toolbar_hitboxes: list[tuple[tuple[float, float, float, float], str, str]] = []
-        self._route_np_cache: dict[int, list[tuple[tuple[float, float, float], np.ndarray]]] = {}
+        self._route_np_cache: dict[int, tuple[tuple[str, ...], list[tuple[tuple[float, float, float], np.ndarray]]]] = {}
         self._pan_plan_cache: tuple[Any, float, float, float, float, list[Any], list[Any]] | None = None
         self._prev_build_scale: float = 0.0
         self._zoom_labels_latched: bool = False
@@ -1076,16 +1076,20 @@ class D3D11FrameLockedOverlay:
             max_ny = live_top + (h + pad_scr) * scale
 
             # 1. SDF Dual-Stroke Anti-Aliased Routes + Equidistant Arrowheads
-            if self.db.show_routes and self.db.routes_by_area.get(aid):
-                np_strokes = self._route_np_cache.get(aid)
-                if np_strokes is None:
+            visible_routes = self.db.get_visible_routes(aid)
+            if visible_routes:
+                route_ids = tuple(rt["id"] for rt in visible_routes)
+                cached = self._route_np_cache.get(aid)
+                if cached is None or cached[0] != route_ids:
                     np_strokes = []
-                    for rt in self.db.routes_by_area.get(aid, []):
+                    for rt in visible_routes:
                         for st in rt.get("strokes", []):
                             pts = st.get("points_native", [])
                             if len(pts) >= 2:
                                 np_strokes.append((_hex_to_rgb_float(st.get("color", "#E5B85C")), np.asarray(pts, dtype=np.float32)))
-                    self._route_np_cache[aid] = np_strokes
+                    self._route_np_cache[aid] = (route_ids, np_strokes)
+                else:
+                    np_strokes = cached[1]
 
                 arrow_step_px = 76.0 * ui_scale
                 outer_hw = 2.25 * ui_scale
@@ -1326,6 +1330,8 @@ class D3D11FrameLockedOverlay:
             self._append_top_capsule_instances(baker, snap, w, ui_scale, rows)
 
         elif snap.mode == "overworld":
+            if self.db.show_routes:
+                self._append_overworld_minimap_preset_instances(snap, w, h, ui_scale, rows)
             if self.db.overlay_minimap_gps_enabled:
                 self._append_overworld_minimap_gps_instances(baker, snap, w, h, ui_scale, rows)
                 self._append_overworld_indicator(baker, snap, w, h, ui_scale, rows)
@@ -1454,6 +1460,28 @@ class D3D11FrameLockedOverlay:
                 lx = (sx - lw * 0.5) if subpx else round(sx - lw * 0.5)
                 ly = (sy - half_c - lh - 2.0) if subpx else round(sy - half_c - lh - 2.0)
                 rows.append([lx, ly, float(lw), float(lh), lu0, lv0, lu1, lv1, 0.95 if use_pill else 0.86, right_limit, 0.0, 0.0])
+
+    def _append_overworld_minimap_preset_instances(
+        self, snap: VisionSnapshot, w: float, h: float, ui_scale: float, rows: list[list[float]],
+    ) -> None:
+        if not snap.player_known:
+            return
+        mm_u = snap.minimap_ui_scale if snap.minimap_ui_scale > 0 else min(w / 1920.0, h / 1080.0)
+        mm_px_nat = (snap.mm_1080_px_per_native * mm_u) if snap.mm_1080_px_per_native > 0 else None
+        mm_ctr = (snap.minimap_cx, snap.minimap_cy) if (snap.minimap_cx > 0 and snap.minimap_cy > 0) else None
+        segments = compute_preset_minimap_segments(
+            self.db, snap.active_area_id, snap.player_wx, snap.player_wz, int(round(w)), int(round(h)),
+            mm_px_per_native=mm_px_nat, minimap_center=mm_ctr, minimap_scale=mm_u,
+        )
+        no_clip = w + 64.0
+        for color, ax, ay, bx, by in segments:
+            cr, cg, cb = _hex_to_rgb_float(color)
+            rows.append([ax, ay, bx, by, cr, cg, cb, 1.9 * ui_scale, 0.90, no_clip, 1.0, 1.05 * ui_scale])
+            length = math.hypot(bx - ax, by - ay)
+            if length >= 28.0 * ui_scale:
+                ux, uy = (bx - ax) / length, (by - ay) / length
+                rows.append([(ax + bx) * 0.5, (ay + by) * 0.5, ux, uy, cr, cg, cb,
+                             3.0 * ui_scale, 0.96, no_clip, 2.0, 0.0])
 
     def _append_overworld_minimap_gps_instances(
         self,

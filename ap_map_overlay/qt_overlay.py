@@ -46,6 +46,7 @@ import win32con
 import win32gui
 
 from .database import GROUP_META, MapDatabase, RAW_APBM_DIR
+from .gps_router import compute_preset_minimap_segments
 from .raw_input_atw import WM_INPUT
 from .vision_engine import VisionEngine, VisionSnapshot
 
@@ -125,7 +126,7 @@ class MoonlightTransparentOverlay(QWidget):
         self._cluster_sprites: OrderedDict[tuple[str, int, int], tuple[QPixmap, float]] = OrderedDict()
         self._label_sprites: OrderedDict[tuple[str, str, int, bool], QPixmap] = OrderedDict()
         self._top_pill_cache: tuple[str, float, QPixmap] | None = None
-        self._route_np_cache: dict[int, list[tuple[str, np.ndarray]]] = {}
+        self._route_np_cache: dict[int, tuple[tuple[str, ...], list[tuple[str, np.ndarray]]]] = {}
         self._pan_plan_cache: tuple[Any, float, float, float, float, list[Any], list[Any]] | None = None
         self._prev_paint_scale: float = 0.0
 
@@ -814,6 +815,19 @@ class MoonlightTransparentOverlay(QWidget):
             self._paint_big_map_layer(p, snap, w, h, ui_scale)
             self._paint_top_capsule_bar(p, snap, w, ui_scale)
         elif snap.mode == "overworld":
+            if self.db.overlay_enabled and self.db.show_routes and snap.player_known:
+                mm_u = snap.minimap_ui_scale if snap.minimap_ui_scale > 0 else min(w / 1920.0, h / 1080.0)
+                mm_px_nat = (snap.mm_1080_px_per_native * mm_u) if snap.mm_1080_px_per_native > 0 else None
+                mm_ctr = (snap.minimap_cx, snap.minimap_cy) if (snap.minimap_cx > 0 and snap.minimap_cy > 0) else None
+                segments = compute_preset_minimap_segments(
+                    self.db, snap.active_area_id, snap.player_wx, snap.player_wz, int(round(w)), int(round(h)),
+                    mm_px_per_native=mm_px_nat, minimap_center=mm_ctr, minimap_scale=mm_u,
+                )
+                for color, ax, ay, bx, by in segments:
+                    p.setPen(QPen(QColor(8, 14, 20, 190), 3.8 * ui_scale, Qt.SolidLine, Qt.RoundCap))
+                    p.drawLine(QPointF(ax, ay), QPointF(bx, by))
+                    p.setPen(QPen(QColor(color), 2.1 * ui_scale, Qt.SolidLine, Qt.RoundCap))
+                    p.drawLine(QPointF(ax, ay), QPointF(bx, by))
             self._paint_overworld_minimal_indicator(p, snap, ui_scale)
             if self.interactive:
                 self._paint_top_capsule_bar(p, snap, w, ui_scale)
@@ -877,16 +891,20 @@ class MoonlightTransparentOverlay(QWidget):
         max_ny = live_top + (h + pad_scr) * scale
 
         # 1. Zero-allocation NumPy vectorized route culling & drawing (fast in BOTH zoom and 165Hz ATW pan!)
-        if self.db.show_routes and self.db.routes_by_area.get(aid):
-            np_strokes = self._route_np_cache.get(aid)
-            if np_strokes is None:
+        visible_routes = self.db.get_visible_routes(aid)
+        if visible_routes:
+            route_ids = tuple(rt["id"] for rt in visible_routes)
+            cached = self._route_np_cache.get(aid)
+            if cached is None or cached[0] != route_ids:
                 np_strokes = []
-                for rt in self.db.routes_by_area.get(aid, []):
+                for rt in visible_routes:
                     for st in rt.get("strokes", []):
                         pts = st.get("points_native", [])
                         if len(pts) >= 2:
                             np_strokes.append((st.get("color", "#E5B85C"), np.asarray(pts, dtype=np.float32)))
-                self._route_np_cache[aid] = np_strokes
+                self._route_np_cache[aid] = (route_ids, np_strokes)
+            else:
+                np_strokes = cached[1]
 
             p.setRenderHint(QPainter.Antialiasing, True)
             arrow_step_px = 76.0 * ui_scale

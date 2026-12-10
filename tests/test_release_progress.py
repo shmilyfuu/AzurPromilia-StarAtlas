@@ -26,6 +26,39 @@ class ReleaseProgressTests(unittest.TestCase):
         self.assertEqual([self.db.stats_summary(area)["group_counts"]["sidequest"]["total"]
                           for area in (None, 100000, 101000, 200000)], [77, 24, 36, 17])
 
+    def test_persistent_route_selection_and_minimap(self):
+        from math import hypot
+        from ap_map_overlay.gps_router import GpsNavigator, compute_preset_minimap_segments
+
+        db = self.db
+        aid = 100000
+        routes = db.routes_by_area[aid]
+        first, second = routes[:2]
+        target = first["strokes"][0]["points_native"][0]
+        wx, wz = db.areas[aid].projection.pixel_to_world(*target)
+        args = (db, aid, wx, wz, 1920, 1080)
+        kwargs = dict(mm_px_per_native=1.0, minimap_center=(145.5, 123.5), minimap_scale=1.0)
+        db.update_filters(show_routes=True, visible_route_ids=[first["id"], second["id"], "unknown", first["id"]])
+        self.assertEqual([r["id"] for r in db.get_visible_routes(aid)], [first["id"], second["id"]])
+        before = compute_preset_minimap_segments(*args, **kwargs)
+        self.assertTrue(before)
+        for _, x0, y0, x1, y1 in before:
+            self.assertLessEqual(hypot(x0 - 145.5, y0 - 123.5), 85.0)
+            self.assertLessEqual(hypot(x1 - 145.5, y1 - 123.5), 85.0)
+        nav = GpsNavigator(db, None)
+        nav.add_waypoint_world(aid, wx, wz)
+        nav.update_player_position(aid, wx, wz)
+        self.assertEqual(compute_preset_minimap_segments(*args, **kwargs), before)
+        db.update_filters(show_routes=False)
+        self.assertEqual(compute_preset_minimap_segments(*args, **kwargs), [])
+        reloaded = MapDatabase(state_file=db.state_file)
+        self.assertEqual(reloaded.visible_route_ids, sorted([first["id"], second["id"]]))
+        self.assertFalse(reloaded.show_routes)
+        reloaded.update_filters(show_routes=True)
+        self.assertEqual(compute_preset_minimap_segments(reloaded, *args[1:], **kwargs), before)
+        reloaded.update_filters(visible_route_ids=[])
+        self.assertEqual(reloaded.get_visible_routes(aid), [])
+
     def test_refresh_chest_routes_and_filter(self):
         from math import hypot
 

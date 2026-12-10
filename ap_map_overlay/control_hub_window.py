@@ -21,7 +21,7 @@ CORE = (
     ("auto_verify_chest_wumi", "脚下停步核销宝箱 / 乌咪"),
     ("auto_verify_astraxiom", "路过无反应自动核销星律"),
     ("hide_done", "隐藏已完成点位"),
-    ("show_routes", "显示内置扫图路线"),
+    ("show_routes", "常驻路线（大小地图）"),
 )
 KEYS = (("M", "自动跟图"), ("F6", "大地图画 GPS 线"), ("R", "重跑本线"),
         ("N", "新开独立路线"), ("Tab", "切换路线"), ("F8", "鼠标点选 / 筛选"),

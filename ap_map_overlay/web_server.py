@@ -24,6 +24,7 @@ class FilterUpdateReq(BaseModel):
     overlay_minimap_gps_enabled: bool | None = None
     active_groups: list[str] | None = None
     show_routes: bool | None = None
+    visible_route_ids: list[str] | None = None
     hide_done: bool | None = None
     auto_verify_kibo_puzzle: bool | None = None
     auto_verify_chest_wumi: bool | None = None

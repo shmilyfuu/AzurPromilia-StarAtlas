@@ -275,6 +275,65 @@ def _clip_segment(
     return ax + enter * ux, ay + enter * uy, ax + leave * ux, ay + leave * uy
 
 
+def _minimap_geometry(
+    proj, player_wx: float, player_wz: float, vw: int, vh: int, *,
+    mm_px_per_native: float | None = None,
+    minimap_center: tuple[float, float] | None = None,
+    minimap_scale: float | None = None,
+) -> tuple[float, float, float, float, float, float]:
+    height_scale = float(minimap_scale) if (minimap_scale is not None and minimap_scale > 0) else (vh / 1080.0)
+    scale = (height_scale / (0.58 * proj.scale)) if mm_px_per_native is None else mm_px_per_native
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("mm_px_per_native must be finite and positive")
+    if minimap_center is not None and minimap_center[0] > 0 and minimap_center[1] > 0:
+        cx, cy = float(minimap_center[0]), float(minimap_center[1])
+    else:
+        cx, cy = 145.5 * vw / 1920.0, 123.5 * height_scale
+    radius = 85.0 * height_scale
+    px, py = proj.world_to_pixel(player_wx, player_wz)
+    return cx, cy, radius, px, py, scale
+
+
+def compute_preset_minimap_segments(
+    db: MapDatabase, area_id: int, player_wx: float, player_wz: float, vw: int, vh: int, *,
+    mm_px_per_native: float | None = None,
+    minimap_center: tuple[float, float] | None = None,
+    minimap_scale: float | None = None,
+) -> list[tuple[str, float, float, float, float]]:
+    """Project selected preset segments into the minimap disc independently of GPS progress."""
+    if (area_id not in db.areas or vw <= 0 or vh <= 0
+            or not all(math.isfinite(v) for v in (vw, vh, player_wx, player_wz))):
+        return []
+    routes = db.get_visible_routes(area_id)
+    if not routes:
+        return []
+    cx, cy, radius, px, py, scale = _minimap_geometry(
+        db.areas[area_id].projection, player_wx, player_wz, vw, vh,
+        mm_px_per_native=mm_px_per_native, minimap_center=minimap_center, minimap_scale=minimap_scale,
+    )
+    # Leave room for the outline at the minimap rim.
+    radius *= 0.965
+    extent = radius / scale
+    result = []
+    for route in routes:
+        for stroke in route.get("strokes", []):
+            pts = stroke.get("points_native", [])
+            color = stroke.get("color", "#E5B85C")
+            for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+                if (max(x0, x1) < px - extent or min(x0, x1) > px + extent
+                        or max(y0, y1) < py - extent or min(y0, y1) > py + extent):
+                    continue
+                seg = _clip_segment(
+                    (x0 - px) * scale, (y0 - py) * scale,
+                    (x1 - px) * scale, (y1 - py) * scale, radius,
+                )
+                if seg is not None:
+                    ax, ay, bx, by = seg
+                    if math.hypot(bx - ax, by - ay) > 0.1:
+                        result.append((color, cx + ax, cy + ay, cx + bx, cy + by))
+    return result
+
+
 class GpsNavigator:
     """Publish immutable revisions. Only a successful route change increments gps_version."""
 
@@ -731,16 +790,10 @@ class GpsNavigator:
                 or not all(math.isfinite(v) for v in (vw, vh, player_wx, player_wz))):
             return None
         proj = self._db.areas[area_id].projection
-        height_scale = float(minimap_scale) if (minimap_scale is not None and minimap_scale > 0) else (vh / 1080.0)
-        scale = (height_scale / (0.58 * proj.scale)) if mm_px_per_native is None else mm_px_per_native
-        if not math.isfinite(scale) or scale <= 0:
-            raise ValueError("mm_px_per_native must be finite and positive")
-        if minimap_center is not None and minimap_center[0] > 0 and minimap_center[1] > 0:
-            cx, cy = float(minimap_center[0]), float(minimap_center[1])
-        else:
-            cx, cy = 145.5 * vw / 1920.0, 123.5 * height_scale
-        radius = 85.0 * height_scale
-        px, py = proj.world_to_pixel(player_wx, player_wz)
+        cx, cy, radius, px, py, scale = _minimap_geometry(
+            proj, player_wx, player_wz, vw, vh, mm_px_per_native=mm_px_per_native,
+            minimap_center=minimap_center, minimap_scale=minimap_scale,
+        )
         tx, ty = (wp.native_px - px) * scale, (wp.native_py - py) * scale
         length = math.hypot(tx, ty)
         ux, uy = (tx / length, ty / length) if length else (0.0, 0.0)

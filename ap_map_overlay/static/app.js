@@ -16,6 +16,7 @@
     filters: {
       active_groups: [],
       show_routes: false,
+      visible_route_ids: [],
       hide_done: false,
       auto_verify_kibo_puzzle: true,
       auto_verify_chest_wumi: true,
@@ -349,6 +350,7 @@
     if (!state.previewRoute && state.filters.show_routes && area.routes) {
       const arrowStep = 76;
       for (const rt of area.routes) {
+        if (!state.filters.visible_route_ids.includes(rt.id)) continue;
         for (const st of rt.strokes || []) {
           const pts = st.points_native || [];
           if (pts.length < 2) continue;
@@ -971,6 +973,7 @@
     if (manual) state.followVisionArea = false;
     buildAreaTabs();
     populateGpsPresetRoutes();
+    renderPersistentRoutes();
     renderGpsPanel();
   }
 
@@ -1094,6 +1097,41 @@
       state.knownGpsVersion = data.gps.gps_version;
       renderGpsPanel();
       requestRender();
+    }
+  }
+
+  function renderPersistentRoutes() {
+    const container = document.getElementById("persistentRoutes");
+    const routes = state.areaMap[state.currentAreaId]?.routes || [];
+    const selected = new Set(state.filters.visible_route_ids || []);
+    const key = JSON.stringify([state.currentAreaId, routes.map(rt => [rt.id, selected.has(rt.id)])]);
+    if (container.dataset.key === key) return;
+    container.dataset.key = key;
+    container.replaceChildren();
+    container.hidden = routes.length === 0;
+    for (const rt of routes) {
+      const row = document.createElement("label");
+      row.className = "switch-row";
+      const caption = document.createElement("span");
+      caption.textContent = rt.name || "推荐探索线";
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = selected.has(rt.id);
+      check.onchange = async () => {
+        container.disabled = true;
+        const ids = new Set(state.filters.visible_route_ids || []);
+        if (check.checked) ids.add(rt.id);
+        else ids.delete(rt.id);
+        try {
+          await pushFilterPatch({ visible_route_ids: [...ids], ...(check.checked ? { show_routes: true } : {}) });
+        } finally {
+          container.disabled = false;
+          container.dataset.key = "";
+          renderPersistentRoutes();
+        }
+      };
+      row.append(caption, check);
+      container.appendChild(row);
     }
   }
 
@@ -1464,6 +1502,7 @@
           document.getElementById(key).checked = Boolean(state.filters[key]);
         }
         document.getElementById("chkRoutes").checked = state.filters.show_routes;
+        renderPersistentRoutes();
         document.getElementById("chkHideDone").checked = state.filters.hide_done;
         document.getElementById("chkAutoPuzzle").checked = state.filters.auto_verify_kibo_puzzle;
         const chkCW = document.getElementById("chkAutoChestWumi");
@@ -1530,6 +1569,7 @@
 
     buildAreaTabs();
     populateGpsPresetRoutes();
+    renderPersistentRoutes();
     syncModeButtons();
     renderFilterChips();
     renderAutoFeed();

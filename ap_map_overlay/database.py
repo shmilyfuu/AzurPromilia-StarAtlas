@@ -409,6 +409,7 @@ class MapDatabase:
         self.overlay_bigmap_enabled = True
         self.overlay_minimap_gps_enabled = True
         self.show_routes: bool = False
+        self.visible_route_ids: list[str] = []
         self.hide_done: bool = False
         self.auto_verify_kibo_puzzle: bool = True
         self.auto_verify_chest_wumi: bool = True
@@ -426,6 +427,7 @@ class MapDatabase:
         self._load_pois()
         self._load_refresh_chest_candidates()
         self._load_routes()
+        self.visible_route_ids = sorted({r["id"] for routes in self.routes_by_area.values() for r in routes})
         self._load_or_init_progress()
         diagnostics.sync_settings(self)
 
@@ -638,6 +640,8 @@ class MapDatabase:
                     self.debug_attach_crops = saved.get("debug_attach_crops") is True
                     self.search_query = str(saved.get("search_query", ""))
                     self.show_routes = bool(saved.get("show_routes", False))
+                    if isinstance(saved.get("visible_route_ids"), list):
+                        self.visible_route_ids = self._normalize_visible_route_ids(saved["visible_route_ids"])
                     self.hide_done = bool(saved.get("hide_done", False))
                     self.auto_verify_kibo_puzzle = bool(saved.get("auto_verify_kibo_puzzle", True))
                     self.auto_verify_chest_wumi = bool(saved.get("auto_verify_chest_wumi", True))
@@ -779,6 +783,17 @@ class MapDatabase:
                 self._save_progress_unlocked()
             return is_new
 
+    def _normalize_visible_route_ids(self, route_ids: list[str]) -> list[str]:
+        known = {r["id"] for routes in self.routes_by_area.values() for r in routes}
+        return sorted({rid for rid in route_ids if isinstance(rid, str) and rid in known})
+
+    def get_visible_routes(self, area_id: int) -> list[dict[str, Any]]:
+        with self._lock:
+            if not self.show_routes:
+                return []
+            selected = set(self.visible_route_ids)
+            return [route for route in self.routes_by_area.get(area_id, []) if route["id"] in selected]
+
     def get_filter_state(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -791,6 +806,7 @@ class MapDatabase:
                 "search_query": self.search_query,
                 "active_groups": sorted(self.active_groups),
                 "show_routes": self.show_routes,
+                "visible_route_ids": list(self.visible_route_ids),
                 "hide_done": self.hide_done,
                 "auto_verify_kibo_puzzle": self.auto_verify_kibo_puzzle,
                 "auto_verify_chest_wumi": self.auto_verify_chest_wumi,
@@ -805,6 +821,7 @@ class MapDatabase:
         overlay_minimap_gps_enabled: bool | None = None,
         active_groups: list[str] | None = None,
         show_routes: bool | None = None,
+        visible_route_ids: list[str] | None = None,
         hide_done: bool | None = None,
         auto_verify_kibo_puzzle: bool | None = None,
         auto_verify_chest_wumi: bool | None = None,
@@ -832,6 +849,11 @@ class MapDatabase:
             if show_routes is not None and bool(show_routes) != self.show_routes:
                 self.show_routes = bool(show_routes)
                 changed = True
+            if visible_route_ids is not None:
+                normalized = self._normalize_visible_route_ids(visible_route_ids)
+                if normalized != self.visible_route_ids:
+                    self.visible_route_ids = normalized
+                    changed = True
             if hide_done is not None and bool(hide_done) != self.hide_done:
                 self.hide_done = bool(hide_done)
                 changed = True
