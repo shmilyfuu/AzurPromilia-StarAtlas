@@ -637,7 +637,7 @@ class MapDatabase:
                     if "active_groups" in saved:
                         self.active_groups = set(saved["active_groups"])
                     for key in ("overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_pois_enabled", "overlay_minimap_gps_enabled"):
-                        setattr(self, key, bool(saved.get(key, True)))
+                        setattr(self, key, bool(saved.get(key, getattr(self, key))))
                     self.debug_verbose_log = saved.get("debug_verbose_log") is True
                     self.debug_attach_crops = saved.get("debug_attach_crops") is True
                     self.search_query = str(saved.get("search_query", ""))
