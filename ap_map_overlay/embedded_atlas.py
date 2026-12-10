@@ -2,7 +2,8 @@
 from pathlib import Path
 import logging
 
-from PyQt5.QtCore import QUrl
+from PyQt5.QtCore import QTimer, QUrl
+from PyQt5 import sip
 from PyQt5.QtGui import QColor
 from PyQt5.QtWebEngineCore import QWebEngineUrlRequestInterceptor
 from PyQt5.QtWebEngineWidgets import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineView
@@ -55,6 +56,12 @@ class AtlasPage(QWebEnginePage):
     def createWindow(self, window_type):
         return None
 
+    def javaScriptConsoleMessage(self, level, message, line, source):
+        if level == QWebEnginePage.ErrorMessageLevel:
+            log.error("地图脚本 %s:%s %s", QUrl(source).path(), line, message)
+        elif level == QWebEnginePage.WarningMessageLevel:
+            log.warning("地图脚本 %s:%s %s", QUrl(source).path(), line, message)
+
 
 class EmbeddedAtlas(QWidget):
     def __init__(self, origin, parent=None):
@@ -63,6 +70,10 @@ class EmbeddedAtlas(QWidget):
         self._panel_visible = False
         self._loaded = False
         self._guide_pending = False
+        self._closing = False
+        self._initialization_timer = QTimer(self, interval=250)
+        self._initialization_timer.timeout.connect(self._check_initialization)
+        self._initialization_attempts = 0
         stage("WebEngine 创建独立地图配置")
         self.profile = QWebEngineProfile("StarAtlas", self)
         storage = state_dir() / "webengine"
@@ -109,6 +120,8 @@ class EmbeddedAtlas(QWidget):
         self.view.load(self.origin)
 
     def _load_started(self):
+        self._initialization_timer.stop()
+        self._initialization_attempts = 0
         self._loaded = False
         self.status.setText("正在加载互动地图…")
         self.status.show()
@@ -121,14 +134,47 @@ class EmbeddedAtlas(QWidget):
         if not ok:
             self._show_error("互动地图加载失败。")
             return
-        self.status.hide()
-        self.retry.hide()
         self._apply_visibility()
-        if self._guide_pending:
-            self.show_gps_guide()
+        self._initialization_timer.start()
+
+    def _check_initialization(self):
+        if self._closing or not self._loaded:
+            self._initialization_timer.stop()
+            return
+        self._initialization_attempts += 1
+        self.page.runJavaScript(
+            "window.atlasInitializationError || (window.atlasInitialized === true)",
+            self._initialization_result)
+
+    def _initialization_result(self, result):
+        if self._closing:
+            return
+        if result is True:
+            self._initialization_timer.stop()
+            self.status.hide()
+            self.retry.hide()
+            log.info("地图脚本初始化完成")
+            if self._guide_pending:
+                self.show_gps_guide()
+        elif isinstance(result, str) or self._initialization_attempts >= 120:
+            self._initialization_timer.stop()
+            log.error("地图脚本初始化失败：%s", result or "超时")
+            self._show_error("地图初始化失败，请检查 logs 目录。")
+
+    def shutdown(self):
+        if self._closing:
+            return
+        self._closing = True
+        self._initialization_timer.stop()
+        self.view.stop()
+        self.hide()
+        # Destroy the page before its profile.
+        sip.delete(self.view)
+        sip.delete(self.profile)
 
     def _renderer_stopped(self, status, exit_code):
         log.error("WebEngine 渲染进程退出 status=%s exit_code=%s", status, exit_code)
+        self._initialization_timer.stop()
         self._loaded = False
         self._show_error("地图渲染进程已退出。")
 
@@ -145,7 +191,7 @@ class EmbeddedAtlas(QWidget):
             self._apply_visibility()
 
     def _apply_visibility(self):
-        if self._loaded:
+        if self._loaded and not self._closing:
             value = "true" if self._panel_visible else "false"
             self.page.runJavaScript(
                 f"window.atlasPanelVisible = {value}; "

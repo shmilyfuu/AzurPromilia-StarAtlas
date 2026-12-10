@@ -28,6 +28,8 @@ jobs:
         run: |
           python -m compileall -q ap_map_overlay run_overlay.py tests
           node --check ap_map_overlay/static/app.js
+          npx --yes acorn@8.15.0 --ecma2020 ap_map_overlay/static/app.js > $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/build_release.py --check
       - name: Build portable preview
         run: python scripts/build_release.py

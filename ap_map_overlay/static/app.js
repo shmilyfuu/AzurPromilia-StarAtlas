@@ -2,6 +2,20 @@
   const canvas = document.getElementById("mapCanvas");
   const ctx = canvas.getContext("2d");
 
+  function replaceChildren(element, ...children) {
+    element.textContent = "";
+    for (const child of children) element.appendChild(child);
+  }
+
+  function routeUuid() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = Array.from(bytes, n => n.toString(16).padStart(2, "0")).join("");
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16),
+            hex.slice(16, 20), hex.slice(20)].join("-");
+  }
+
   const state = {
     areas: [],
     areaMap: {},
@@ -1182,8 +1196,8 @@
     const key = JSON.stringify([state.currentAreaId, routes.map(rt => [rt.id, rt.name, rt.revision, selected.has(rt.id)])]);
     if (container.dataset.key === key) return;
     container.dataset.key = key;
-    container.replaceChildren();
-    tags.replaceChildren();
+    replaceChildren(container);
+    replaceChildren(tags);
     dropdown.hidden = routes.length === 0;
     const selectedRoutes = routes.filter(rt => selected.has(rt.id));
     summary.textContent = selectedRoutes.length ? `已选择 ${selectedRoutes.length} 套路线` : "选择常驻路线";
@@ -1253,7 +1267,7 @@
     const sel = document.getElementById("routeLibrarySelect");
     const previous = preferred || sel.value;
     const routes = state.areaMap[state.currentAreaId]?.routes || [];
-    sel.replaceChildren(new Option("选择路线", ""));
+    replaceChildren(sel, new Option("选择路线", ""));
     for (const rt of routes) sel.add(new Option(rt.name, rt.id));
     if (routes.some(rt => rt.id === previous)) sel.value = previous;
     syncRouteLibraryActions();
@@ -1290,7 +1304,7 @@
     document.getElementById("btnRouteSave").disabled = !d || !d.strokes.length || busy;
     document.getElementById("btnRouteCancel").disabled = Boolean(d?.saving);
     const sel = document.getElementById("routeStrokeSelect");
-    sel.replaceChildren(new Option("选择分段", ""));
+    replaceChildren(sel, new Option("选择分段", ""));
     if (d) {
       d.strokes.forEach((st, i) => sel.add(new Option("分段 " + (st.label || (i + 1)), String(i))));
       sel.value = d.selected >= 0 ? String(d.selected) : "";
@@ -1416,7 +1430,7 @@
         const usedLabels = new Set(d.strokes.map(st => st.label));
         let label = 1;
         while (usedLabels.has(String(label))) label++;
-        d.strokes.push({id: "stroke-" + crypto.randomUUID(), label: String(label),
+        d.strokes.push({id: "stroke-" + routeUuid(), label: String(label),
           color: stroke.color, points_native: points});
         d.selected = d.strokes.length - 1;
       }
@@ -1483,7 +1497,7 @@
       let label = 1;
       while (labels.has(String(label))) label++;
       labels.add(String(label));
-      return {...old, id:"stroke-" + crypto.randomUUID(), label:String(label), points_native};
+      return {...old, id:"stroke-" + routeUuid(), label:String(label), points_native};
     });
     if (d.strokes.length - 1 + replacement.length > 512) {
       showToast({title:"分段数量已达上限", detail:"每套路线最多 512 条分段"});
@@ -1535,7 +1549,7 @@
     const d = state.routeDraft;
     const drag = d?.cutDrag;
     if (!drag) return;
-    drag.moved ||= Math.hypot(e.clientX-drag.x, e.clientY-drag.y) >= 4;
+    drag.moved = drag.moved || Math.hypot(e.clientX-drag.x, e.clientY-drag.y) >= 4;
     drag.end = e.target === canvas ? hitRouteEdge(d.strokes[drag.index],e) : null;
     requestRender();
   }
@@ -1847,7 +1861,7 @@
     document.getElementById("gpsPresetSelect").value = "";
     document.getElementById("gpsPresetSegments").hidden = true;
     document.querySelector(".workspace").classList.remove("preset-segments-open");
-    document.getElementById("gpsSegmentGrid").replaceChildren();
+    replaceChildren(document.getElementById("gpsSegmentGrid"));
     requestRender();
   }
 
@@ -2448,5 +2462,8 @@
     window.atlasInitialized = true;
   }
 
-  init();
+  init().catch(error => {
+    console.error("地图初始化失败", error);
+    window.atlasInitializationError = String(error);
+  });
 })();

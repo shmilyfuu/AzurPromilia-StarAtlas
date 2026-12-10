@@ -258,6 +258,7 @@ def main(argv=None):
                     def smoke_result(ok):
                         if ok:
                             log.info("ATLAS_SMOKE_OK")
+                            session.pending.join()
                             smoke.stop()
                             qt.exit(0)
                     def smoke_check():
@@ -272,6 +273,8 @@ def main(argv=None):
             server.run(sockets=[listener])
             return 0
         finally:
+            if hub and hub._atlas is not None:
+                hub._atlas.shutdown()
             if headless_check:
                 headless_check.cancel()
             server.should_exit = True
