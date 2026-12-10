@@ -22,6 +22,8 @@ class FilterUpdateReq(BaseModel):
     overlay_enabled: bool | None = None
     overlay_bigmap_enabled: bool | None = None
     overlay_minimap_pois_enabled: bool | None = None
+    bigmap_poi_size: int | None = None
+    minimap_poi_size: int | None = None
     overlay_minimap_gps_enabled: bool | None = None
     active_groups: list[str] | None = None
     overlay_bigmap_routes_enabled: bool | None = None

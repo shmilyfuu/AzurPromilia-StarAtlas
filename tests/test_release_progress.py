@@ -87,6 +87,24 @@ class ReleaseProgressTests(unittest.TestCase):
         reloaded.update_filters(overlay_bigmap_routes_enabled=True, visible_route_ids=[])
         self.assertEqual(reloaded.get_visible_routes(aid), [])
 
+    def test_independent_poi_sizes_and_persistence(self):
+        from ap_map_overlay.database import normalize_poi_size
+
+        db = self.db
+        self.assertEqual((db.bigmap_poi_size, db.minimap_poi_size), (100, 100))
+        db.update_filters(bigmap_poi_size=150)
+        self.assertEqual((db.bigmap_poi_size, db.minimap_poi_size), (150, 100))
+        db.update_filters(minimap_poi_size=70)
+        self.assertEqual((db.bigmap_poi_size, db.minimap_poi_size), (150, 70))
+        reloaded = MapDatabase(state_file=db.state_file)
+        self.assertEqual((reloaded.bigmap_poi_size, reloaded.minimap_poi_size), (150, 70))
+        self.assertEqual(normalize_poi_size(float("nan")), 100)
+        self.assertEqual(normalize_poi_size("bad"), 100)
+        reloaded.update_filters(bigmap_poi_size=999, minimap_poi_size=1)
+        self.assertEqual((reloaded.bigmap_poi_size, reloaded.minimap_poi_size), (200, 50))
+        reloaded.update_filters(bigmap_poi_size=100, minimap_poi_size=100)
+        self.assertEqual((reloaded.bigmap_poi_size, reloaded.minimap_poi_size), (100, 100))
+
     def test_minimap_poi_projection_filters_and_visibility(self):
         from ap_map_overlay.gps_router import compute_minimap_pois, minimap_marker_rect
 
@@ -109,8 +127,8 @@ class ReleaseProgressTests(unittest.TestCase):
         _, x, y = next(item for item in markers if item[0]["id"] == poi.id)
         self.assertAlmostEqual(x, cx, places=1)
         self.assertAlmostEqual(y, cy, places=1)
-        self.assertIsNotNone(minimap_marker_rect(x, y, 28, 30, 14, 15, cx, cy, radius, 1.0))
-        self.assertIsNone(minimap_marker_rect(cx + radius - 1, cy, 28, 30, 14, 15, cx, cy, radius, 1.0))
+        self.assertIsNotNone(minimap_marker_rect(x, y, 28, 30, 14, 15, cx, cy, radius))
+        self.assertIsNone(minimap_marker_rect(cx + radius - 1, cy, 28, 30, 14, 15, cx, cy, radius))
         db.mark_done(poi.id)
         markers = compute_minimap_pois(db, *args, **kwargs)[3]
         self.assertEqual(next(p["status"] for p, _, _ in markers if p["id"] == poi.id), "done")

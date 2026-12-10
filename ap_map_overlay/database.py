@@ -383,6 +383,22 @@ def _keep_sidequest_starts(pois: list[PoiEntry]) -> list[PoiEntry]:
     return [poi for index, poi in enumerate(pois) if index not in discard]
 
 
+POI_SIZE_MIN = 50
+POI_SIZE_MAX = 200
+POI_SIZE_STEP = 10
+POI_SIZE_DEFAULT = 100
+
+
+def normalize_poi_size(value: Any) -> int:
+    try:
+        number = float(value)
+        if not math.isfinite(number):
+            return POI_SIZE_DEFAULT
+        return max(POI_SIZE_MIN, min(POI_SIZE_MAX, round(number / POI_SIZE_STEP) * POI_SIZE_STEP))
+    except (TypeError, ValueError, OverflowError):
+        return POI_SIZE_DEFAULT
+
+
 class MapDatabase:
     """Loads offline map atlases, POIs and routes, and manages thread-safe atomic user progress."""
 
@@ -408,6 +424,8 @@ class MapDatabase:
         self.overlay_enabled = True
         self.overlay_bigmap_enabled = True
         self.overlay_minimap_pois_enabled = False
+        self.bigmap_poi_size = POI_SIZE_DEFAULT
+        self.minimap_poi_size = POI_SIZE_DEFAULT
         self.overlay_minimap_gps_enabled = True
         self.overlay_bigmap_routes_enabled: bool = False
         self.overlay_minimap_routes_enabled: bool = False
@@ -638,6 +656,8 @@ class MapDatabase:
                         self.active_groups = set(saved["active_groups"])
                     for key in ("overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_pois_enabled", "overlay_minimap_gps_enabled"):
                         setattr(self, key, bool(saved.get(key, getattr(self, key))))
+                    self.bigmap_poi_size = normalize_poi_size(saved.get("bigmap_poi_size", POI_SIZE_DEFAULT))
+                    self.minimap_poi_size = normalize_poi_size(saved.get("minimap_poi_size", POI_SIZE_DEFAULT))
                     self.debug_verbose_log = saved.get("debug_verbose_log") is True
                     self.debug_attach_crops = saved.get("debug_attach_crops") is True
                     self.search_query = str(saved.get("search_query", ""))
@@ -809,6 +829,8 @@ class MapDatabase:
                 "overlay_enabled": self.overlay_enabled,
                 "overlay_bigmap_enabled": self.overlay_bigmap_enabled,
                 "overlay_minimap_pois_enabled": self.overlay_minimap_pois_enabled,
+                "bigmap_poi_size": self.bigmap_poi_size,
+                "minimap_poi_size": self.minimap_poi_size,
                 "overlay_minimap_gps_enabled": self.overlay_minimap_gps_enabled,
                 "debug_verbose_log": self.debug_verbose_log,
                 "debug_attach_crops": self.debug_attach_crops,
@@ -830,6 +852,8 @@ class MapDatabase:
         overlay_enabled: bool | None = None,
         overlay_bigmap_enabled: bool | None = None,
         overlay_minimap_pois_enabled: bool | None = None,
+        bigmap_poi_size: int | None = None,
+        minimap_poi_size: int | None = None,
         overlay_minimap_gps_enabled: bool | None = None,
         active_groups: list[str] | None = None,
         overlay_bigmap_routes_enabled: bool | None = None,
@@ -859,6 +883,12 @@ class MapDatabase:
                 if value is not None and bool(value) != getattr(self, key):
                     setattr(self, key, bool(value))
                     changed = True
+            for key, value in (("bigmap_poi_size", bigmap_poi_size), ("minimap_poi_size", minimap_poi_size)):
+                if value is not None:
+                    size = normalize_poi_size(value)
+                    if size != getattr(self, key):
+                        setattr(self, key, size)
+                        changed = True
             if active_groups is not None and set(active_groups) != self.active_groups:
                 self.active_groups = set(active_groups)
                 changed = True

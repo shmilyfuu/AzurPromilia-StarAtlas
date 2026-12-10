@@ -322,12 +322,11 @@ def compute_minimap_pois(
 
 def minimap_marker_rect(
     sx: float, sy: float, width: float, height: float, anchor_x: float, anchor_y: float,
-    cx: float, cy: float, radius: float, ui_scale: float,
+    cx: float, cy: float, radius: float,
 ) -> tuple[float, float, float, float] | None:
-    """Keep the entire compact marker sprite within the circular minimap."""
-    scale = 0.80 * ui_scale
-    x, y = sx - anchor_x * scale, sy - anchor_y * scale
-    w, h = width * scale, height * scale
+    """Keep the complete native-resolution marker sprite within the minimap disc."""
+    x, y = sx - anchor_x, sy - anchor_y
+    w, h = width, height
     far_x = max(abs(x - cx), abs(x + w - cx))
     far_y = max(abs(y - cy), abs(y + h - cy))
     if far_x * far_x + far_y * far_y > radius * radius:

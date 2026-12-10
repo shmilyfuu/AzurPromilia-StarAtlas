@@ -854,11 +854,12 @@ class MoonlightTransparentOverlay(QWidget):
         if projected is None:
             return
         cx, cy, radius, markers = projected
+        marker_radius = max(3, int(round(5.6 * mm_u * self.db.minimap_poi_size / 100.0)))
         for poi, sx, sy in markers:
             sprite, ax, ay = self._get_marker_sprite(
-                poi["icon"], poi["group_id"], poi["tier"], poi["status"], 7, False
+                poi["icon"], poi["group_id"], poi["tier"], poi["status"], marker_radius, False
             )
-            rect = minimap_marker_rect(sx, sy, sprite.width(), sprite.height(), ax, ay, cx, cy, radius, mm_u)
+            rect = minimap_marker_rect(sx, sy, sprite.width(), sprite.height(), ax, ay, cx, cy, radius)
             if rect is not None:
                 p.drawPixmap(QRectF(*rect), sprite, QRectF(sprite.rect()))
 
@@ -1051,7 +1052,7 @@ class MoonlightTransparentOverlay(QWidget):
             vis_indices = np.flatnonzero(vis_mask)
 
             base_r = max(6.8, min(14.6, 13.8 * (inv_scale ** 0.38))) * ui_scale
-            base_r_int = max(7, int(round(base_r)))
+            base_r_int = max(3, int(round(max(7, round(base_r)) * self.db.bigmap_poi_size / 100.0)))
             hov_r_int = base_r_int + max(2, int(round(2.5 * ui_scale)))
             font_px = max(10, round(11.5 * ui_scale))
             has_search = bool(self.db.search_query)

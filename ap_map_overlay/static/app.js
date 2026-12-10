@@ -16,6 +16,8 @@
     filters: {
       active_groups: [],
       overlay_minimap_pois_enabled: false,
+      bigmap_poi_size: 100,
+      minimap_poi_size: 100,
       overlay_bigmap_routes_enabled: false,
       overlay_minimap_routes_enabled: false,
       visible_route_ids: [],
@@ -1164,6 +1166,13 @@
                        "overlay_minimap_routes_enabled", "overlay_minimap_gps_enabled"]) {
       document.getElementById(key).checked = Boolean(state.filters[key]);
     }
+    for (const key of ["bigmap_poi_size", "minimap_poi_size"]) {
+      const input = document.getElementById(key);
+      if (!input.matches(":active")) {
+        input.value = state.filters[key] ?? 100;
+        document.getElementById(key + "_value").textContent = input.value + "%";
+      }
+    }
     const gpsOn = Boolean(state.filters.overlay_minimap_gps_enabled);
     document.getElementById("gpsControls").hidden = !gpsOn;
     document.getElementById("btnGpsDrawTop").hidden = !gpsOn;
@@ -1656,6 +1665,17 @@
     for (const key of ["overlay_enabled", "overlay_bigmap_enabled", "overlay_minimap_pois_enabled", "overlay_bigmap_routes_enabled",
                        "overlay_minimap_routes_enabled", "overlay_minimap_gps_enabled"]) {
       document.getElementById(key).onchange = (event) => pushFilterPatch({ [key]: event.target.checked });
+    }
+    let pendingPoiSize = Promise.resolve();
+    for (const key of ["bigmap_poi_size", "minimap_poi_size"]) {
+      const input = document.getElementById(key);
+      input.oninput = () => {
+        document.getElementById(key + "_value").textContent = input.value + "%";
+      };
+      input.onchange = () => {
+        const value = Number(input.value);
+        pendingPoiSize = pendingPoiSize.then(() => pushFilterPatch({ [key]: value }));
+      };
     }
     document.getElementById("btnSelectRoutes").onclick = () => {
       const routes = state.areaMap[state.currentAreaId]?.routes || [];

@@ -893,3 +893,8 @@ body {
 .gps-heading { color: var(--ink-primary); font-weight: 600; }
 #gpsControls:not([hidden]) { display: flex; flex-direction: column; gap: 6px; }
 #gpsControls[hidden], #btnGpsDrawTop[hidden], #persistentRouteDropdown[hidden] { display: none; }
+
+.poi-size-row { display: grid; grid-template-columns: auto minmax(48px, 1fr) 38px; gap: 6px; align-items: center; color: var(--ink-secondary); font-size: 12px; min-width: 0; }
+.poi-size-row input { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent-mint); cursor: pointer; }
+.poi-size-row output { text-align: right; font-variant-numeric: tabular-nums; }
+.toggle-list .poi-size-row { grid-column: 1 / -1; }

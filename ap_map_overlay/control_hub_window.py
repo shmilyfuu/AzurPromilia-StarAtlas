@@ -9,10 +9,10 @@ from PyQt5.QtGui import (QColor, QDesktopServices, QIcon, QLinearGradient, QPain
                          QPainterPath, QPen, QPixmap)
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout,
                              QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton,
-                             QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+                             QSpinBox, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import app_meta as meta, diagnostics, update_checker
-from .database import FILTER_GROUPS, RAW_APBM_DIR
+from .database import FILTER_GROUPS, RAW_APBM_DIR, POI_SIZE_MIN, POI_SIZE_MAX, POI_SIZE_STEP
 
 CORE = (
     ("overlay_bigmap_enabled", "大地图点位实时投影"),
@@ -170,6 +170,7 @@ class ControlHubWindow(QWidget):
         self.setStyleSheet(STYLE)
         self.background = QPixmap(str(meta.STATIC_DIR / "assets" / "sifria_bg.jpg"))
         self.switches, self.groups, self.counts = {}, {}, {}
+        self.poi_size_controls = {}
         self.stats_area_id = None
         self.nav = []
         self.last_version = self.last_gps = -1
@@ -373,6 +374,24 @@ class ControlHubWindow(QWidget):
             keys.addWidget(label(hint))
             keys.addStretch()
             grid.addLayout(keys, i, 2)
+        for i, (key, title) in enumerate((("bigmap_poi_size", "大地图点位大小"),
+                                           ("minimap_poi_size", "小地图点位大小")), len(KEYS) + 1):
+            row = box(horizontal=True, spacing=5)
+            row.addWidget(label(title))
+            row.addStretch()
+            spin = QSpinBox()
+            spin.setAccessibleName(title)
+            spin.setObjectName(key)
+            spin.setRange(POI_SIZE_MIN, POI_SIZE_MAX)
+            spin.setSingleStep(POI_SIZE_STEP)
+            spin.setSuffix("%")
+            spin.setFixedWidth(76)
+            spin.setKeyboardTracking(False)
+            spin.setValue(getattr(self.db, key))
+            spin.valueChanged.connect(partial(self.set_option, key))
+            self.poi_size_controls[key] = spin
+            row.addWidget(spin)
+            grid.addLayout(row, i, 2)
         col.addLayout(grid)
         col.addStretch()
         return page
@@ -675,6 +694,10 @@ class ControlHubWindow(QWidget):
                 filters["debug_verbose_log"] = session.verbose
             for key, toggle in self.switches.items():
                 toggle.setChecked(filters[key])
+            for key, spin in self.poi_size_controls.items():
+                spin.blockSignals(True)
+                spin.setValue(filters[key])
+                spin.blockSignals(False)
             self.gps_controls.setVisible(filters["overlay_minimap_gps_enabled"])
             if not self.db.auto_check_update:
                 self.startup_check.stop()
