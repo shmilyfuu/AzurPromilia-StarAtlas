@@ -913,3 +913,5 @@ body {
 .route-editor-segment select { min-width: 0; }
 #btnRouteDelete:not(:disabled), #btnRouteRemoveStroke:not(:disabled) { color: var(--accent-coral); }
 #btnRouteNodes[aria-pressed="true"] { color: var(--accent-mint); border-color: var(--accent-mint); }
+#btnRouteRemoveNode[aria-pressed="true"], #btnRouteCut[aria-pressed="true"] { color: var(--accent-coral); border-color: var(--accent-coral); }
+#mapCanvas.route-erasing, #mapCanvas.route-erasing:active { cursor: crosshair; }

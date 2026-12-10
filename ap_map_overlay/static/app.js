@@ -806,10 +806,12 @@
   }
 
   canvas.addEventListener("mousedown", (e) => {
-    if (state.routeDraft?.current || state.routeDraft?.nodeDrag) return;
+    if (state.routeDraft?.current || state.routeDraft?.nodeDrag || state.routeDraft?.cutDrag) return;
     if (state.routeDraft && e.button === 0) {
       e.preventDefault();
       if (state.routeDraft.mode === "nodes") beginRouteNodeDrag(e);
+      else if (state.routeDraft.mode === "remove-node") removeRouteNodeAt(e);
+      else if (state.routeDraft.mode === "cut") beginRouteCut(e);
       else beginRouteStroke(e);
       return;
     }
@@ -824,6 +826,10 @@
   });
 
   window.addEventListener("mousemove", (e) => {
+    if (state.routeDraft?.cutDrag) {
+      moveRouteCut(e);
+      return;
+    }
     if (state.routeDraft?.nodeDrag) {
       moveRouteNode(e);
       return;
@@ -841,7 +847,10 @@
       requestRender();
       return;
     }
-    if (state.routeDraft) return;
+    if (state.routeDraft) {
+      updateRouteEraseHover(e);
+      return;
+    }
     if (e.target === canvas) {
       const hit = hitTestPoi(e.clientX, e.clientY);
       if (hit !== state.hoveredPoi) {
@@ -861,6 +870,10 @@
   });
 
   window.addEventListener("mouseup", async (e) => {
+    if (state.routeDraft?.cutDrag && e.button === 0) {
+      finishRouteCut(e);
+      return;
+    }
     if (state.routeDraft?.nodeDrag && e.button === 0) {
       finishRouteNodeDrag(e);
       return;
@@ -905,7 +918,8 @@
     "wheel",
     (e) => {
       e.preventDefault();
-      if (state.routeDraft?.current || state.routeDraft?.nodeDrag) return;
+      if (state.routeDraft?.current || state.routeDraft?.nodeDrag || state.routeDraft?.cutDrag) return;
+      if (state.routeDraft) state.routeDraft.eraseHover = null;
       const [nx, ny] = screenToNative(e.clientX, e.clientY);
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
       const nextZoom = Math.min(4.5, Math.max(0.08, state.camZoom * factor));
@@ -1265,7 +1279,7 @@
     document.getElementById("routeLibrarySelect").disabled = Boolean(d);
     document.getElementById("gpsPresetSelect").disabled = Boolean(d);
     document.getElementById("btnModeOverlay").disabled = Boolean(d);
-    const busy = Boolean(d?.saving || d?.current || d?.nodeDrag);
+    const busy = Boolean(d?.saving || d?.current || d?.nodeDrag || d?.cutDrag);
     document.getElementById("btnRouteUndo").disabled = !d || !d.history.length || busy;
     document.getElementById("btnRouteSave").disabled = !d || !d.strokes.length || busy;
     document.getElementById("btnRouteCancel").disabled = Boolean(d?.saving);
@@ -1277,16 +1291,26 @@
     }
     sel.disabled = !d || busy;
     const hasSegment = Boolean(d && d.strokes[d.selected]);
-    for (const id of ["btnRouteApplyColor", "btnRouteRemoveStroke", "btnRouteNodes"])
+    for (const id of ["btnRouteApplyColor", "btnRouteRemoveStroke", "btnRouteNodes", "btnRouteRemoveNode", "btnRouteCut"])
       document.getElementById(id).disabled = !hasSegment || busy;
-    const nodes = document.getElementById("btnRouteNodes");
-    nodes.textContent = d?.mode === "nodes" ? "继续画线" : "调整节点";
-    nodes.setAttribute("aria-pressed", String(d?.mode === "nodes"));
-    document.getElementById("routeEditorHint").textContent = d?.mode === "nodes"
-      ? "拖动选中分段的节点调整路径。右键拖动平移，滚轮缩放。"
-      : "左键拖动绘制，Shift 直线。接续终点合并分段，右键拖动平移，滚轮缩放。";
+    for (const [id, mode, label] of [
+      ["btnRouteNodes", "nodes", "调整节点"], ["btnRouteRemoveNode", "remove-node", "删除节点"],
+      ["btnRouteCut", "cut", "删除线段"]
+    ]) {
+      const button = document.getElementById(id);
+      button.textContent = d?.mode === mode ? "继续画线" : label;
+      button.setAttribute("aria-pressed", String(d?.mode === mode));
+    }
+    const hints = {
+      nodes: "拖动选中分段的节点调整路径。右键拖动平移，滚轮缩放。",
+      "remove-node": "点击节点删除，相邻节点自动连接。右键拖动平移，滚轮缩放。",
+      cut: "点击线段删除相邻节点间的连线；沿路线拖动可删除指定范围。红色为待删除范围。"
+    };
+    document.getElementById("routeEditorHint").textContent = hints[d?.mode] ||
+      "左键拖动绘制，Shift 直线。接续终点合并分段，右键拖动平移，滚轮缩放。";
     syncRouteLibraryActions();
     canvas.classList.toggle("route-drawing", Boolean(d));
+    canvas.classList.toggle("route-erasing", d?.mode === "remove-node" || d?.mode === "cut");
     canvas.style.cursor = d ? "crosshair" : "grab";
     requestRender();
   }
@@ -1302,7 +1326,8 @@
       areaId: state.currentAreaId, routeId: route?.id || null, revision: route?.revision,
       originalName: route?.name || "", strokes: route ? route.strokes.map(st => ({
         id: st.id, label: st.label, color: st.color, points_native: st.points_native.map(p => [...p])
-      })) : [], history: [], current: null, nodeDrag: null, selected: route ? 0 : -1, mode: "draw", saving: false
+      })) : [], history: [], current: null, nodeDrag: null, cutDrag: null, eraseHover: null,
+      selected: route ? 0 : -1, mode: "draw", saving: false
     };
     document.getElementById("routeName").value = route?.name || "";
     if (route?.strokes.length) {
@@ -1317,7 +1342,7 @@
   function cancelRouteDraft(force = false) {
     const d = state.routeDraft;
     if (!d || d.saving) return;
-    if (!force && (d.history.length || d.current || d.nodeDrag ||
+    if (!force && (d.history.length || d.current || d.nodeDrag || d.cutDrag ||
         document.getElementById("routeName").value.trim() !== d.originalName) &&
         !confirm("放弃本次未保存的路线修改？")) return;
     state.routeDraft = null;
@@ -1395,29 +1420,161 @@
 
   function undoRouteStroke() {
     const d = state.routeDraft;
-    if (!d || d.saving || d.current || d.nodeDrag || !d.history.length) return;
+    if (!d || d.saving || d.current || d.nodeDrag || d.cutDrag || !d.history.length) return;
     const entry = d.history.pop();
     if (entry.kind === "append") d.strokes[entry.index].points_native.length = entry.length;
     else if (entry.kind === "add") d.strokes.splice(entry.index, 1);
     else if (entry.kind === "remove") d.strokes.splice(entry.index, 0, entry.stroke);
     else if (entry.kind === "node") d.strokes[entry.index].points_native[entry.node] = entry.previous;
     else if (entry.kind === "color") d.strokes[entry.index].color = entry.previous;
+    else if (entry.kind === "replace") d.strokes.splice(entry.index, entry.count, entry.stroke);
+    d.eraseHover = null;
     d.selected = Math.min(entry.index, d.strokes.length - 1);
     if (d.selected < 0) d.mode = "draw";
     if (d.strokes[d.selected]) document.getElementById("routeColor").value = d.strokes[d.selected].color.toLowerCase();
     updateRouteEditor();
   }
 
-  function beginRouteNodeDrag(e) {
-    const d = state.routeDraft;
-    const st = d?.strokes[d.selected];
-    if (!st || d.saving || d.current) return;
+  function hitRouteNode(st, e) {
     let best = -1, distance = 9;
     st.points_native.forEach((p, i) => {
       const [x,y] = nativeToScreen(...p);
       const dist = Math.hypot(x - e.clientX, y - e.clientY);
       if (dist < distance) { best = i; distance = dist; }
     });
+    return best;
+  }
+
+  function hitRouteEdge(st, e) {
+    let best = null, distance = 9;
+    const pts = st.points_native;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax,ay] = nativeToScreen(...pts[i]);
+      const [bx,by] = nativeToScreen(...pts[i + 1]);
+      const dx = bx - ax, dy = by - ay;
+      const lengthSq = dx*dx + dy*dy;
+      if (lengthSq <= 1e-12) continue;
+      const t = Math.max(0, Math.min(1, ((e.clientX-ax)*dx + (e.clientY-ay)*dy)/lengthSq));
+      const dist = Math.hypot(e.clientX - ax - t*dx, e.clientY - ay - t*dy);
+      if (dist < distance) {
+        distance = dist;
+        best = {edge:i, t, point:[pts[i][0]+t*(pts[i+1][0]-pts[i][0]), pts[i][1]+t*(pts[i+1][1]-pts[i][1])]};
+      }
+    }
+    return best;
+  }
+
+  function distinctRoutePoints(points) {
+    return points.filter((p,i,a) => !i || Math.hypot(p[0]-a[i-1][0], p[1]-a[i-1][1]) > 1e-7);
+  }
+
+  function replaceRouteStroke(d, index, parts) {
+    const old = d.strokes[index];
+    const valid = parts.map(distinctRoutePoints).filter(pts => pts.length >= 2);
+    const labels = new Set(d.strokes.map(st => st.label));
+    const replacement = valid.map((points_native,i) => {
+      if (!i) return {...old, points_native};
+      let label = 1;
+      while (labels.has(String(label))) label++;
+      labels.add(String(label));
+      return {...old, id:"stroke-" + crypto.randomUUID(), label:String(label), points_native};
+    });
+    if (d.strokes.length - 1 + replacement.length > 512) {
+      showToast({title:"分段数量已达上限", detail:"每套路线最多 512 条分段"});
+      return;
+    }
+    d.history.push({kind:"replace", index, count:replacement.length, stroke:old});
+    d.strokes.splice(index, 1, ...replacement);
+    d.selected = Math.min(index, d.strokes.length - 1);
+    d.eraseHover = null;
+    if (d.selected < 0) d.mode = "draw";
+    if (d.strokes[d.selected]) document.getElementById("routeColor").value = d.strokes[d.selected].color.toLowerCase();
+    updateRouteEditor();
+  }
+
+  function removeRouteNodeAt(e) {
+    const d = state.routeDraft;
+    const st = d?.strokes[d.selected];
+    if (!st || d.saving || d.current || d.nodeDrag || d.cutDrag) return;
+    const i = hitRouteNode(st, e);
+    if (i < 0) return;
+    replaceRouteStroke(d, d.selected, [st.points_native.filter((_,j) => j !== i)]);
+  }
+
+  function edgeEnds(st, hit) {
+    return [{edge:hit.edge, t:0, point:st.points_native[hit.edge]},
+            {edge:hit.edge, t:1, point:st.points_native[hit.edge+1]}];
+  }
+
+  function cutBounds(st, drag) {
+    if (!drag.moved) return edgeEnds(st, drag.start);
+    if (!drag.end) return null;
+    let a = drag.start, b = drag.end;
+    if (a.edge+a.t > b.edge+b.t) [a,b] = [b,a];
+    if (b.edge+b.t - a.edge-a.t < 1e-7) return null;
+    return [a,b];
+  }
+
+  function beginRouteCut(e) {
+    const d = state.routeDraft;
+    const st = d?.strokes[d.selected];
+    if (!st || d.saving || d.current || d.nodeDrag || d.cutDrag) return;
+    const hit = hitRouteEdge(st,e);
+    if (!hit) return;
+    d.cutDrag = {index:d.selected, start:hit, end:hit, x:e.clientX, y:e.clientY, moved:false};
+    updateRouteEditor();
+  }
+
+  function moveRouteCut(e) {
+    const d = state.routeDraft;
+    const drag = d?.cutDrag;
+    if (!drag) return;
+    drag.moved ||= Math.hypot(e.clientX-drag.x, e.clientY-drag.y) >= 4;
+    drag.end = e.target === canvas ? hitRouteEdge(d.strokes[drag.index],e) : null;
+    requestRender();
+  }
+
+  function finishRouteCut(e) {
+    const d = state.routeDraft;
+    const drag = d?.cutDrag;
+    if (!drag) return;
+    moveRouteCut(e);
+    const st = d.strokes[drag.index];
+    const bounds = e.target === canvas ? cutBounds(st,drag) : null;
+    d.cutDrag = null;
+    d.eraseHover = null;
+    if (bounds) {
+      const [a,b] = bounds;
+      const pts = st.points_native;
+      replaceRouteStroke(d, drag.index, [
+        [...pts.slice(0,a.edge+1), a.point],
+        [b.point, ...pts.slice(b.edge+1)]
+      ]);
+    } else updateRouteEditor();
+  }
+
+  function cancelRouteCut() {
+    const d = state.routeDraft;
+    if (!d?.cutDrag) return;
+    d.cutDrag = null;
+    d.eraseHover = null;
+    updateRouteEditor();
+  }
+
+  function updateRouteEraseHover(e) {
+    const d = state.routeDraft;
+    const st = d?.strokes[d.selected];
+    if (!st || !["remove-node","cut"].includes(d.mode)) return;
+    d.eraseHover = e.target === canvas ?
+      (d.mode === "remove-node" ? hitRouteNode(st,e) : hitRouteEdge(st,e)) : null;
+    requestRender();
+  }
+
+  function beginRouteNodeDrag(e) {
+    const d = state.routeDraft;
+    const st = d?.strokes[d.selected];
+    if (!st || d.saving || d.current) return;
+    const best = hitRouteNode(st,e);
     if (best < 0) return;
     d.nodeDrag = {index: d.selected, node: best, previous: [...st.points_native[best]]};
   }
@@ -1466,22 +1623,44 @@
       for (const point of pts.slice(1)) ctx.lineTo(...nativeToScreen(...point));
       ctx.strokeStyle = "#111b25";
       const selected = index === d.selected && !d.current;
-      ctx.lineWidth = selected && d.mode === "nodes" ? 7 : 5.4;
+      ctx.lineWidth = selected && d.mode !== "draw" ? 7 : 5.4;
       ctx.stroke();
       ctx.strokeStyle = st.color;
-      ctx.lineWidth = selected && d.mode === "nodes" ? 4 : 2.8;
+      ctx.lineWidth = selected && d.mode !== "draw" ? 4 : 2.8;
       ctx.stroke();
-      if (selected && d.mode === "nodes") {
-        for (const point of pts) {
+      if (selected && (d.mode === "nodes" || d.mode === "remove-node")) {
+        for (const [node, point] of pts.entries()) {
           const [x,y] = nativeToScreen(...point);
           if (x < -8 || x > window.innerWidth + 8 || y < -8 || y > window.innerHeight + 8) continue;
           ctx.beginPath();
-          ctx.arc(x,y,3.5,0,2*Math.PI);
-          ctx.fillStyle = "#fff";
+          const deleting = d.mode === "remove-node" && d.eraseHover === node;
+          ctx.arc(x,y,deleting ? 6 : 3.5,0,2*Math.PI);
+          ctx.fillStyle = deleting ? "#E86A58" : "#fff";
           ctx.fill();
-          ctx.strokeStyle = st.color;
+          ctx.strokeStyle = deleting ? "#fff" : st.color;
           ctx.lineWidth = 1.5;
           ctx.stroke();
+        }
+      }
+    }
+    if (d.mode === "cut" && d.strokes[d.selected]) {
+      const st = d.strokes[d.selected];
+      const bounds = d.cutDrag ? cutBounds(st,d.cutDrag) :
+        (d.eraseHover ? edgeEnds(st,d.eraseHover) : null);
+      if (bounds) {
+        const [a,b] = bounds;
+        const preview = [a.point, ...st.points_native.slice(a.edge+1,b.edge+1), b.point];
+        ctx.beginPath();
+        ctx.moveTo(...nativeToScreen(...preview[0]));
+        for (const point of preview.slice(1)) ctx.lineTo(...nativeToScreen(...point));
+        ctx.strokeStyle = "#E86A58";
+        ctx.lineWidth = 5;
+        ctx.stroke();
+        for (const p of [a.point,b.point]) {
+          ctx.beginPath();
+          ctx.arc(...nativeToScreen(...p),4,0,2*Math.PI);
+          ctx.fillStyle = "#fff";
+          ctx.fill();
         }
       }
     }
@@ -1505,7 +1684,7 @@
 
   async function saveRouteDraft() {
     const d = state.routeDraft;
-    if (!d || d.saving || !d.strokes.length || d.current || d.nodeDrag) return;
+    if (!d || d.saving || !d.strokes.length || d.current || d.nodeDrag || d.cutDrag) return;
     const name = document.getElementById("routeName").value.trim();
     if (!name) { document.getElementById("routeName").focus(); return; }
     const region = state.areaMap[d.areaId].area_key;
@@ -1556,22 +1735,26 @@
     };
     document.getElementById("routeStrokeSelect").onchange = e => {
       const d = state.routeDraft;
-      if (!d || d.current || d.nodeDrag || d.saving) return;
+      if (!d || d.current || d.nodeDrag || d.cutDrag || d.saving) return;
+      d.eraseHover = null;
       d.selected = e.target.value === "" ? -1 : Number(e.target.value);
       if (d.strokes[d.selected]) document.getElementById("routeColor").value = d.strokes[d.selected].color.toLowerCase();
       else d.mode = "draw";
       updateRouteEditor();
     };
-    document.getElementById("btnRouteNodes").onclick = () => {
-      const d = state.routeDraft;
-      if (!d?.strokes[d.selected] || d.saving || d.current || d.nodeDrag) return;
-      d.mode = d.mode === "nodes" ? "draw" : "nodes";
-      updateRouteEditor();
-    };
+    for (const [id, mode] of [["btnRouteNodes","nodes"],["btnRouteRemoveNode","remove-node"],["btnRouteCut","cut"]]) {
+      document.getElementById(id).onclick = () => {
+        const d = state.routeDraft;
+        if (!d?.strokes[d.selected] || d.saving || d.current || d.nodeDrag || d.cutDrag) return;
+        d.mode = d.mode === mode ? "draw" : mode;
+        d.eraseHover = null;
+        updateRouteEditor();
+      };
+    }
     document.getElementById("btnRouteApplyColor").onclick = () => {
       const d = state.routeDraft;
       const st = d?.strokes[d.selected];
-      if (!st || d.saving || d.current || d.nodeDrag) return;
+      if (!st || d.saving || d.current || d.nodeDrag || d.cutDrag) return;
       const color = document.getElementById("routeColor").value;
       if (st.color.toLowerCase() !== color.toLowerCase()) {
         d.history.push({kind: "color", index: d.selected, previous: st.color});
@@ -1581,7 +1764,8 @@
     };
     document.getElementById("btnRouteRemoveStroke").onclick = () => {
       const d = state.routeDraft;
-      if (!d?.strokes[d.selected] || d.saving || d.current || d.nodeDrag) return;
+      if (!d?.strokes[d.selected] || d.saving || d.current || d.nodeDrag || d.cutDrag) return;
+      d.eraseHover = null;
       const index = d.selected;
       d.history.push({kind: "remove", index, stroke: d.strokes.splice(index, 1)[0]});
       d.selected = Math.min(index, d.strokes.length - 1);
@@ -1621,6 +1805,8 @@
     };
     window.addEventListener("blur", () => {
       cancelRouteNodeDrag();
+      cancelRouteCut();
+      if (state.routeDraft) state.routeDraft.eraseHover = null;
       if (state.routeDraft?.current) {
         state.routeDraft.current = null;
         requestRender();
@@ -2208,7 +2394,8 @@
     window.addEventListener("keydown", async (e) => {
       if (state.routeDraft) {
         if (e.key === "Escape") {
-          if (state.routeDraft.nodeDrag) cancelRouteNodeDrag();
+          if (state.routeDraft.cutDrag) cancelRouteCut();
+          else if (state.routeDraft.nodeDrag) cancelRouteNodeDrag();
           else if (state.routeDraft.current) {
             state.routeDraft.current = null;
             requestRender();
