@@ -17,8 +17,8 @@ jobs:
     timeout-minutes: 30
     env:
       PYTHONUTF8: '1'
-      RELEASE_TAG: v1.0.1-fork.1
-      ZIP_NAME: AzurPromilia-StarAtlas-v1.0.1-fork.1-win-x64.zip
+      RELEASE_TAG: v1.0.1-fork.2
+      ZIP_NAME: AzurPromilia-StarAtlas-v1.0.1-fork.2-win-x64.zip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,4 +51,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:RELEASE_TAG $env:ZIP_NAME --target $env:GITHUB_SHA --repo $env:GITHUB_REPOSITORY --title "星图 v1.0.1-fork.1" --prerelease --notes "Windows x64 便携测试版。包含后台窗口采集修复、新芽山谷与弗利斯城邦刷新宝箱巡查路线、常驻路线多选、大小地图独立路线开关和 GPS 独立领航。解压完整目录后双击蓝色星原领航台.exe。原作者：天之圣杯hikari。"
+          gh release create $env:RELEASE_TAG $env:ZIP_NAME --target $env:GITHUB_SHA --repo $env:GITHUB_REPOSITORY --title "星图 v1.0.1-fork.2" --prerelease --notes "Windows x64 便携测试版。包含后台窗口采集、新芽山谷与弗利斯城邦刷新宝箱巡查路线、常驻路线多选、大小地图独立点位及路线投影、GPS 独立领航，以及大小地图点位尺寸分别调整（50%～200%）。解压完整目录后双击蓝色星原领航台.exe。原作者：天之圣杯hikari。"

@@ -287,7 +287,7 @@ class ReleaseHubTests(unittest.TestCase):
             self.assertIsNone(cap.match_priority("Other", name))
 
     def test_05_public_text_and_manifest(self):
-        self.assertEqual(app_meta.APP_VERSION, "v1.0.1-fork.1")
+        self.assertEqual(app_meta.APP_VERSION, "v1.0.1-fork.2")
         self.assertEqual(app_meta.ENGINE_VERSION, "1.0-d3d11-165hz-desktop")
         self.assertEqual(app_meta.OVERLAY_TITLE, "星图 v1.0 · 桌面165Hz")
         for name in ("ap_map_overlay/control_hub_window.py", "ap_map_overlay/app_meta.py", "run_overlay.py",
